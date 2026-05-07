@@ -28,10 +28,22 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from scripts.train import prepare_data, train, TrainingConfig, benchmark_model
 
 
+def get_default_output():
+    """Get default output path based on environment."""
+    script_dir = Path(__file__).parent.parent.resolve()
+    return script_dir / "checkpoints" / "model.pt"
+
+
+def get_default_data_dir():
+    """Get default data directory based on environment."""
+    script_dir = Path(__file__).parent.parent.resolve()
+    return script_dir / "data"
+
+
 def main():
     parser = argparse.ArgumentParser(description="Lightning AI training for neural compression")
-    parser.add_argument("--data-dir", type=Path, default=Path("/home/workspace/data"))
-    parser.add_argument("--output", type=Path, default=Path("/home/workspace/checkpoints/model.pt"))
+    parser.add_argument("--data-dir", type=Path, default=None)
+    parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--model-config", choices=["small", "medium", "large"], default="medium")
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=8)
@@ -41,6 +53,12 @@ def main():
     parser.add_argument("--test-dir", type=Path, help="Test directory for benchmarking")
     
     args = parser.parse_args()
+    
+    # Set defaults based on current directory
+    if args.data_dir is None:
+        args.data_dir = get_default_data_dir()
+    if args.output is None:
+        args.output = get_default_output()
     
     print("=" * 60)
     print("LIGHTNING AI NEURAL COMPRESSION TRAINING")
