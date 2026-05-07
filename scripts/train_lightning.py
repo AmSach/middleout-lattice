@@ -48,6 +48,10 @@ def main():
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--gutenberg-count", type=int, default=3000)
+    parser.add_argument("--include-code", action="store_true", default=False, help="Include code datasets")
+    parser.add_argument("--include-json", action="store_true", default=False, help="Include JSON datasets")
+    parser.add_argument("--include-synthetic", action="store_true", default=True, help="Include synthetic data")
+    parser.add_argument("--synthetic-count", type=int, default=2000, help="Number of synthetic files")
     parser.add_argument("--skip-prepare", action="store_true", help="Skip data preparation")
     parser.add_argument("--benchmark", action="store_true", help="Run benchmark after training")
     parser.add_argument("--test-dir", type=Path, help="Test directory for benchmarking")
@@ -78,7 +82,29 @@ def main():
     # Step 1: Prepare data
     if not args.skip_prepare:
         print("\n[Step 1/3] Preparing training data...")
-        prepare_data(args.data_dir, gutenberg=True, gutenberg_count=args.gutenberg_count)
+        
+        # Use enhanced data preparation
+        import subprocess
+        import sys
+        
+        cmd = [
+            sys.executable,
+            str(Path(__file__).parent / "prepare_data.py"),
+            "--data-dir", str(args.data_dir),
+            "--gutenberg-count", str(args.gutenberg_count),
+        ]
+        
+        # Add code/json/synthetic data
+        if args.include_code:
+            cmd.append("--code")
+        if args.include_json:
+            cmd.append("--json")
+        if args.include_synthetic:
+            cmd.extend(["--synthetic", "--synthetic-count", str(args.synthetic_count)])
+        
+        result = subprocess.run(cmd, check=False)
+        if result.returncode != 0:
+            print("Warning: Data preparation had issues, continuing...")
     else:
         print("\n[Step 1/3] Skipping data preparation (--skip-prepare)")
     
