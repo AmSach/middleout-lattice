@@ -313,7 +313,7 @@ def prepare_training_data(
     gutenberg: bool = True,
     gutenberg_count: int = 5000,
     code: bool = True,
-    json: bool = True,
+    include_json: bool = True,
     synthetic: bool = True,
     synthetic_count: int = 2000,
     tinyshakespeare: bool = True,
@@ -345,7 +345,7 @@ def prepare_training_data(
         total_files += n
         print(f"Code repos: {n} archives")
     
-    if json:
+    if include_json:
         n = download_json_datasets(data_dir)
         total_files += n
         print(f"JSON datasets: {n} files")
@@ -394,12 +394,12 @@ if __name__ == "__main__":
     parser.add_argument("--gutenberg", action="store_true", default=True)
     parser.add_argument("--gutenberg-count", type=int, default=5000)
     parser.add_argument("--code", action="store_true", default=True)
-    parser.add_argument("--json", action="store_true", default=True)
+    parser.add_argument("--include-json", action="store_true", default=True, dest="include_json")
     parser.add_argument("--synthetic", action="store_true", default=True)
     parser.add_argument("--synthetic-count", type=int, default=2000)
     parser.add_argument("--no-gutenberg", action="store_true")
     parser.add_argument("--no-code", action="store_true")
-    parser.add_argument("--no-json", action="store_true")
+    parser.add_argument("--no-json", action="store_true", dest="no_include_json")
     parser.add_argument("--no-synthetic", action="store_true")
     
     args = parser.parse_args()
@@ -409,7 +409,7 @@ if __name__ == "__main__":
         gutenberg=args.gutenberg and not args.no_gutenberg,
         gutenberg_count=args.gutenberg_count,
         code=args.code and not args.no_code,
-        json=args.json and not args.no_json,
+        include_json=args.include_json and not args.no_include_json,
         synthetic=args.synthetic and not args.no_synthetic,
         synthetic_count=args.synthetic_count,
     )
