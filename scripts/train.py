@@ -37,7 +37,7 @@ except ImportError:
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from middleout_lattice.neural import ByteTransformer, ModelConfig, save_model, load_model
+from middleout_lattice.neural import ByteTransformer, ModelConfig, save_model, load_model, count_parameters
 
 
 @dataclass
@@ -242,7 +242,7 @@ def train(config: TrainingConfig) -> None:
     
     model.to(device)
     
-    print(f"Actual params: {model.count_params():,}")
+    print(f"Actual params: {count_parameters(model):,}")
     
     if config.resume and config.resume.exists():
         print(f"Resuming from {config.resume}")

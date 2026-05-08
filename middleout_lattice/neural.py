@@ -202,6 +202,13 @@ class ByteTransformer(nn.Module):
         return sum(p.numel() for p in self.parameters())
 
 
+def count_parameters(model: nn.Module | nn.DataParallel) -> int:
+    """Count parameters, handling DataParallel wrapper."""
+    if isinstance(model, nn.DataParallel):
+        return sum(p.numel() for p in model.module.parameters())
+    return sum(p.numel() for p in model.parameters())
+
+
 def _convert_old_state_dict(state_dict: dict) -> dict:
     """Convert old format state dict (transformer.layers.X) to new format (layers.X)."""
     new_state = {}
