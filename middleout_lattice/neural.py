@@ -299,5 +299,9 @@ def load_model(path: str, device: str = "cpu") -> ByteTransformer:
     return model
 
 
-def save_model(model: ByteTransformer, path: str) -> None:
-    torch.save(model.state_dict(), path)
+def save_model(model: ByteTransformer | nn.DataParallel, path: str) -> None:
+    """Save model, handling DataParallel wrapper."""
+    if isinstance(model, nn.DataParallel):
+        torch.save(model.module.state_dict(), path)
+    else:
+        torch.save(model.state_dict(), path)

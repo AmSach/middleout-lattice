@@ -51,10 +51,11 @@ class TrainingConfig:
     warmup_steps: int = 1000
     max_steps: int = -1
     grad_accum: int = 1
-    seq_len: int = 2048
+    seq_len: int = -1  # Auto-set from model config
     checkpoint_every: int = 1000
     resume: Optional[Path] = None
     device: str = "cuda"
+    use_multi_gpu: bool = True  # Auto-detect and use all GPUs
     
     def model_config_obj(self) -> ModelConfig:
         if self.model_config == "small":
@@ -65,6 +66,33 @@ class TrainingConfig:
             return ModelConfig.large()
         else:
             raise ValueError(f"Unknown model config: {self.model_config}")
+    
+    def get_seq_len(self) -> int:
+        """Auto-adjust seq_len from model config if not set."""
+        if self.seq_len > 0:
+            return self.seq_len
+        return self.model_config_obj().context_len
+    
+    def auto_batch_size(self) -> int:
+        """Auto-adjust batch size based on available GPU memory."""
+        if not torch.cuda.is_available():
+            return self.batch_size
+        
+        # Get GPU memory
+        gpu_mem = torch.cuda.get_device_properties(0).total_memory / 1e9
+        num_gpus = torch.cuda.device_count()
+        
+        # Base batch size per GB of VRAM per GPU
+        if self.model_config == "small":
+            base_per_gb = 4
+        elif self.model_config == "medium":
+            base_per_gb = 2
+        else:  # large
+            base_per_gb = 1
+        
+        # Calculate optimal batch size
+        total_batch = int(gpu_mem * base_per_gb * num_gpus)
+        return max(1, min(total_batch, self.batch_size))
 
 
 class ByteDataset(IterableDataset):
@@ -138,12 +166,15 @@ def train_epoch(
     total_loss = 0.0
     num_batches = 0
     
+    # Handle DataParallel wrapper
+    actual_model = model.module if isinstance(model, nn.DataParallel) else model
+    
     pbar = tqdm(dataloader, desc=f"Epoch {epoch}")
     for batch_idx, (x, y) in enumerate(pbar):
         x, y = x.to(device), y.to(device)
         
         logits = model(x)
-        loss = F.cross_entropy(logits.view(-1, model.config.vocab_size), y.view(-1))
+        loss = F.cross_entropy(logits.view(-1, actual_model.config.vocab_size), y.view(-1))
         
         loss = loss / config.grad_accum
         loss.backward()
@@ -178,11 +209,37 @@ def train(config: TrainingConfig) -> None:
     device = torch.device(config.device if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
     
+    # Auto-detect GPUs
+    if torch.cuda.is_available():
+        num_gpus = torch.cuda.device_count()
+        gpu_name = torch.cuda.get_device_name(0)
+        gpu_mem = torch.cuda.get_device_properties(0).total_memory / 1e9
+        print(f"GPUs available: {num_gpus}x {gpu_name} ({gpu_mem:.1f} GB each)")
+        
+        # Auto-adjust batch size
+        auto_batch = config.auto_batch_size()
+        if auto_batch != config.batch_size:
+            print(f"Auto-adjusted batch size: {config.batch_size} → {auto_batch}")
+            config.batch_size = auto_batch
+    
     model_cfg = config.model_config_obj()
+    
+    # Auto-adjust seq_len to match model context
+    seq_len = config.get_seq_len()
+    if seq_len != config.seq_len:
+        print(f"Auto-adjusted seq_len: {config.seq_len} → {seq_len} (model context_len)")
+        config.seq_len = seq_len
+    
     print(f"Model config: {model_cfg}")
     print(f"Estimated params: {model_cfg.params_count():,}")
     
     model = ByteTransformer(model_cfg)
+    
+    # Multi-GPU support
+    if torch.cuda.is_available() and torch.cuda.device_count() > 1 and config.use_multi_gpu:
+        print(f"Using {torch.cuda.device_count()} GPUs with DataParallel")
+        model = nn.DataParallel(model)
+    
     model.to(device)
     
     print(f"Actual params: {model.count_params():,}")
