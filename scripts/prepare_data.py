@@ -10,105 +10,100 @@ import hashlib
 import json
 import os
 import random
-import tarfile
-import tempfile
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional
 
 import tqdm
 
 
-def download_file(url: str, dest: Path, desc: str = "Downloading") -> bool:
-    """Download a file with progress bar."""
+def download_file(url: str, dest: Path, desc: str = None) -> bool:
+    """Download a file with error handling."""
     try:
-        print(f"{desc}: {url}")
+        if desc:
+            print(f"{desc}...")
         urllib.request.urlretrieve(url, dest)
         return True
     except Exception as e:
-        print(f"Failed to download {url}: {e}")
+        print(f"Warning: failed to download {url}: {e}")
         return False
 
 
-def download_gutenberg(data_dir: Path, count: int = 3000) -> int:
+def download_file_silent(url: str, dest: Path) -> bool:
+    """Download without printing (for parallel use)."""
+    try:
+        urllib.request.urlretrieve(url, dest)
+        return True
+    except:
+        return False
+
+
+def download_gutenberg_books(data_dir: Path, count: int = 5000) -> int:
     """Download books from Project Gutenberg."""
-    books_dir = data_dir / "gutenberg"
+    books_dir = data_dir / "books"
     books_dir.mkdir(parents=True, exist_ok=True)
     
-    # Gutenberg mirror list
+    # Count existing
+    existing = len(list(books_dir.glob("*.txt")))
+    downloaded = existing
+    
+    if existing >= count:
+        print(f"Already have {existing} books, skipping download")
+        return existing
+    
+    # Popular book IDs from Project Gutenberg
+    popular_ids = list(range(1, 60000))
+    random.shuffle(popular_ids)
+    
+    # Mirror URLs for parallel downloading
     mirror_urls = [
         "https://www.gutenberg.org/files/",
         "https://gutenberg.pglaf.org/",
-        "https://gutenberg.readingrocks.us/",
     ]
     
-    downloaded = len(list(books_dir.glob("*.txt")))
+    print(f"Downloading {count} Gutenberg books (parallel)...")
     
-    # Download top books by popularity
-    popular_ids = list(range(1, 10000))
-    random.shuffle(popular_ids)
-    
-    print(f"Downloading {count} Gutenberg books...")
-    pbar = tqdm.tqdm(total=count, initial=downloaded)
-    
-    for book_id in popular_ids:
-        if downloaded >= count:
-            break
-            
+    def download_book(book_id: int) -> bool:
+        """Download a single book."""
         dest = books_dir / f"book_{book_id}.txt"
         if dest.exists():
-            continue
+            return False
             
-        # Try .txt first, then .txt.utf-8
         for ext in [".txt", "-0.txt", "-8.txt", ".txt.utf-8"]:
             for mirror in mirror_urls:
                 url = f"{mirror}{book_id}/{book_id}{ext}"
                 try:
                     urllib.request.urlretrieve(url, dest)
-                    downloaded += 1
-                    pbar.update(1)
-                    break
+                    return True
                 except:
                     continue
-            if dest.exists():
-                break
+        return False
     
-    pbar.close()
+    # Parallel download with 20 workers
+    with ThreadPoolExecutor(max_workers=20) as executor:
+        futures = {executor.submit(download_book, bid): bid for bid in popular_ids[:count*2]}
+        pbar = tqdm.tqdm(total=count, initial=downloaded)
+        
+        for future in as_completed(futures):
+            if downloaded >= count:
+                break
+            if future.result():
+                downloaded += 1
+                pbar.update(1)
+        
+        executor.shutdown(wait=False, cancel_futures=True)
+        pbar.close()
+    
     return downloaded
 
 
-def download_wikipedia(data_dir: Path, max_size_mb: int = 500) -> int:
-    """Download Wikipedia dump (extracted articles)."""
-    wiki_dir = data_dir / "wikipedia"
-    wiki_dir.mkdir(parents=True, exist_ok=True)
-    
-    # Use pre-extracted Wikipedia dataset from HuggingFace style
-    # For simplicity, download from a mirror
-    print("Downloading Wikipedia articles...")
-    
-    # Wikipedia simple English (smaller, faster)
-    urls = [
-        ("https://dumps.wikimedia.org/simplewiki/latest/simplewiki-latest-pages-articles.xml.bz2", 
-         "simplewiki.xml.bz2"),
-    ]
-    
-    for url, filename in urls:
-        dest = wiki_dir / filename
-        if not dest.exists():
-            if download_file(url, dest, f"Downloading {filename}"):
-                # Extract would go here
-                print(f"Downloaded {filename} ({dest.stat().st_size / 1e6:.1f} MB)")
-    
-    return len(list(wiki_dir.glob("*")))
-
-
 def download_code_datasets(data_dir: Path) -> int:
-    """Download code datasets (Python, JS, etc)."""
+    """Download code datasets (Python, JS, etc) in parallel."""
     code_dir = data_dir / "code"
     code_dir.mkdir(parents=True, exist_ok=True)
     
-    # Download popular repositories as zip
     repos = [
         ("https://github.com/python/cpython/archive/refs/heads/main.zip", "cpython"),
         ("https://github.com/numpy/numpy/archive/refs/heads/main.zip", "numpy"),
@@ -118,47 +113,58 @@ def download_code_datasets(data_dir: Path) -> int:
         ("https://github.com/facebook/react/archive/refs/heads/main.zip", "react"),
         ("https://github.com/torvalds/linux/archive/refs/heads/master.zip", "linux"),
         ("https://github.com/pytorch/pytorch/archive/refs/heads/main.zip", "pytorch"),
+        ("https://github.com/microsoft/vscode/archive/refs/heads/main.zip", "vscode"),
+        ("https://github.com/nodejs/node/archive/refs/heads/main.zip", "node"),
+        ("https://github.com/webpack/webpack/archive/refs/heads/main.zip", "webpack"),
+        ("https://github.com/tensorflow/tensorflow/archive/refs/heads/master.zip", "tensorflow"),
     ]
     
-    print("Downloading code repositories...")
-    downloaded = 0
+    print(f"Downloading {len(repos)} code repositories (parallel)...")
     
-    for url, name in tqdm.tqdm(repos):
+    def download_repo(args):
+        url, name = args
         dest = code_dir / f"{name}.zip"
         if dest.exists():
-            downloaded += 1
-            continue
-            
-        if download_file(url, dest, f"Downloading {name}"):
-            downloaded += 1
+            return True
+        return download_file_silent(url, dest)
     
-    return downloaded
+    # Parallel download with 8 workers
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        futures = {executor.submit(download_repo, (url, name)): name for url, name in repos}
+        success = 0
+        
+        for future in tqdm.tqdm(as_completed(futures), total=len(repos)):
+            if future.result():
+                success += 1
+    
+    return success
 
 
 def download_json_datasets(data_dir: Path) -> int:
-    """Download JSON/structured data."""
+    """Download JSON/structured data in parallel."""
     json_dir = data_dir / "json"
     json_dir.mkdir(parents=True, exist_ok=True)
     
-    # Download public JSON datasets
     datasets = [
         ("https://raw.githubusercontent.com/json-iterator/test-data/master/large-file.json", "large.json"),
         ("https://raw.githubusercontent.com/jdorfman/awesome-json-datasets/master/data/census.gov/us-states.json", "us-states.json"),
+        ("https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt", "shakespeare.txt"),
     ]
     
-    print("Downloading JSON datasets...")
-    downloaded = 0
+    print(f"Downloading {len(datasets)} JSON/text datasets (parallel)...")
     
-    for url, name in datasets:
+    def download_one(args):
+        url, name = args
         dest = json_dir / name
         if dest.exists():
-            downloaded += 1
-            continue
-            
-        if download_file(url, dest, f"Downloading {name}"):
-            downloaded += 1
+            return True
+        return download_file_silent(url, dest)
     
-    return downloaded
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        futures = [executor.submit(download_one, (url, name)) for url, name in datasets]
+        success = sum(f.result() for f in tqdm.tqdm(as_completed(futures), total=len(datasets)))
+    
+    return success
 
 
 def generate_synthetic_data(data_dir: Path, count: int = 1000) -> int:
@@ -336,7 +342,7 @@ def prepare_training_data(
     total_files = 0
     
     if gutenberg:
-        n = download_gutenberg(data_dir, gutenberg_count)
+        n = download_gutenberg_books(data_dir, gutenberg_count)
         total_files += n
         print(f"Gutenberg: {n} books")
     
