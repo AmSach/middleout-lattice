@@ -4,15 +4,31 @@ from .corpus import CorpusManifest, CorpusStore, compress_corpus, decompress_cor
 from .model_store import CompressedModelStore
 from .mosaic import MosaicMeta, mosaic_encode, mosaic_decode, mosaic_candidates
 from .neural import ByteTransformer, ModelConfig, load_model, save_model, count_parameters
-from .neural_codec import (
-    compress_with_model,
-    decompress_with_model,
-    compress_with_probs_fn,
-    decompress_with_probs_fn,
-    compress_file,
-    decompress_file,
-    benchmark,
-)
+
+
+def _missing_range_coder(*args, **kwargs):
+    raise ImportError("range_coder is required for neural codec helpers. Install the 'range-coder' package to use compress_with_model/decompress_with_model.")
+
+
+try:
+    from .neural_codec import (
+        compress_with_model,
+        decompress_with_model,
+        compress_with_probs_fn,
+        decompress_with_probs_fn,
+        compress_file,
+        decompress_file,
+        benchmark,
+    )
+except ImportError:
+    compress_with_model = _missing_range_coder
+    decompress_with_model = _missing_range_coder
+    compress_with_probs_fn = _missing_range_coder
+    decompress_with_probs_fn = _missing_range_coder
+    compress_file = _missing_range_coder
+    decompress_file = _missing_range_coder
+    benchmark = _missing_range_coder
+
 from .legacy_model import load_legacy_model
 from .fast_inference import FastCompressor, benchmark_all_backends
 
