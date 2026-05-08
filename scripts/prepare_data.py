@@ -10,11 +10,12 @@ import hashlib
 import json
 import os
 import random
+import tarfile
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Optional
+from typing import Optional, List, Tuple
 
 import tqdm
 
@@ -41,7 +42,7 @@ def download_file_silent(url: str, dest: Path) -> bool:
 
 
 def download_gutenberg_books(data_dir: Path, count: int = 5000) -> int:
-    """Download books from Project Gutenberg."""
+    """Download books from Project Gutenberg with 50 parallel workers."""
     books_dir = data_dir / "books"
     books_dir.mkdir(parents=True, exist_ok=True)
     
@@ -54,7 +55,7 @@ def download_gutenberg_books(data_dir: Path, count: int = 5000) -> int:
         return existing
     
     # Popular book IDs from Project Gutenberg
-    popular_ids = list(range(1, 60000))
+    popular_ids = list(range(1, 70000))
     random.shuffle(popular_ids)
     
     # Mirror URLs for parallel downloading
@@ -63,7 +64,7 @@ def download_gutenberg_books(data_dir: Path, count: int = 5000) -> int:
         "https://gutenberg.pglaf.org/",
     ]
     
-    print(f"Downloading {count} Gutenberg books (parallel)...")
+    print(f"Downloading {count} Gutenberg books (50 parallel workers)...")
     
     def download_book(book_id: int) -> bool:
         """Download a single book."""
@@ -81,9 +82,9 @@ def download_gutenberg_books(data_dir: Path, count: int = 5000) -> int:
                     continue
         return False
     
-    # Parallel download with 20 workers
-    with ThreadPoolExecutor(max_workers=20) as executor:
-        futures = {executor.submit(download_book, bid): bid for bid in popular_ids[:count*2]}
+    # Parallel download with 50 workers
+    with ThreadPoolExecutor(max_workers=50) as executor:
+        futures = {executor.submit(download_book, bid): bid for bid in popular_ids[:count*3]}
         pbar = tqdm.tqdm(total=count, initial=downloaded)
         
         for future in as_completed(futures):
@@ -100,26 +101,56 @@ def download_gutenberg_books(data_dir: Path, count: int = 5000) -> int:
 
 
 def download_code_datasets(data_dir: Path) -> int:
-    """Download code datasets (Python, JS, etc) in parallel."""
+    """Download code datasets (Python, JS, C++, etc) in parallel."""
     code_dir = data_dir / "code"
     code_dir.mkdir(parents=True, exist_ok=True)
     
     repos = [
+        # Python
         ("https://github.com/python/cpython/archive/refs/heads/main.zip", "cpython"),
         ("https://github.com/numpy/numpy/archive/refs/heads/main.zip", "numpy"),
+        ("https://github.com/pandas-dev/pandas/archive/refs/heads/main.zip", "pandas"),
+        ("https://github.com/scikit-learn/scikit-learn/archive/refs/heads/main.zip", "sklearn"),
         ("https://github.com/pallets/flask/archive/refs/heads/main.zip", "flask"),
         ("https://github.com/django/django/archive/refs/heads/main.zip", "django"),
+        ("https://github.com/fastapi/fastapi/archive/refs/heads/main.zip", "fastapi"),
+        ("https://github.com/pydantic/pydantic/archive/refs/heads/main.zip", "pydantic"),
+        # JavaScript/TypeScript
         ("https://github.com/microsoft/TypeScript/archive/refs/heads/main.zip", "typescript"),
         ("https://github.com/facebook/react/archive/refs/heads/main.zip", "react"),
-        ("https://github.com/torvalds/linux/archive/refs/heads/master.zip", "linux"),
-        ("https://github.com/pytorch/pytorch/archive/refs/heads/main.zip", "pytorch"),
+        ("https://github.com/vuejs/vue/archive/refs/heads/main.zip", "vue"),
+        ("https://github.com/angular/angular/archive/refs/heads/main.zip", "angular"),
         ("https://github.com/microsoft/vscode/archive/refs/heads/main.zip", "vscode"),
         ("https://github.com/nodejs/node/archive/refs/heads/main.zip", "node"),
         ("https://github.com/webpack/webpack/archive/refs/heads/main.zip", "webpack"),
+        ("https://github.com/vercel/next.js/archive/refs/heads/canary.zip", "nextjs"),
+        ("https://github.com/tailwindlabs/tailwindcss/archive/refs/heads/main.zip", "tailwind"),
+        # C/C++
+        ("https://github.com/torvalds/linux/archive/refs/heads/master.zip", "linux"),
+        ("https://github.com/gcc-mirror/gcc/archive/refs/heads/master.zip", "gcc"),
+        ("https://github.com/llvm/llvm-project/archive/refs/heads/main.zip", "llvm"),
+        ("https://github.com/redis/redis/archive/refs/heads/unstable.zip", "redis"),
+        ("https://github.com/postgres/postgres/archive/refs/heads/master.zip", "postgres"),
+        # Go/Rust
+        ("https://github.com/golang/go/archive/refs/heads/master.zip", "golang"),
+        ("https://github.com/rust-lang/rust/archive/refs/heads/master.zip", "rust"),
+        ("https://github.comBurntSushi/ripgrep/archive/refs/heads/master.zip", "ripgrep"),
+        # ML/AI
+        ("https://github.com/pytorch/pytorch/archive/refs/heads/main.zip", "pytorch"),
         ("https://github.com/tensorflow/tensorflow/archive/refs/heads/master.zip", "tensorflow"),
+        ("https://github.com/huggingface/transformers/archive/refs/heads/main.zip", "transformers"),
+        ("https://github.com/openai/whisper/archive/refs/heads/main.zip", "whisper"),
+        ("https://github.com/microsoft/onnxruntime/archive/refs/heads/main.zip", "onnxruntime"),
+        # Web infrastructure
+        ("https://github.com/nginx/nginx/archive/refs/heads/master.zip", "nginx"),
+        ("https://github.com/openssl/openssl/archive/refs/heads/master.zip", "openssl"),
+        ("https://github.com/curl/curl/archive/refs/heads/master.zip", "curl"),
+        # Other
+        ("https://github.com/git/git/archive/refs/heads/master.zip", "git"),
+        ("https://github.com/neovim/neovim/archive/refs/heads/master.zip", "neovim"),
     ]
     
-    print(f"Downloading {len(repos)} code repositories (parallel)...")
+    print(f"Downloading {len(repos)} code repositories (20 parallel workers)...")
     
     def download_repo(args):
         url, name = args
@@ -128,8 +159,8 @@ def download_code_datasets(data_dir: Path) -> int:
             return True
         return download_file_silent(url, dest)
     
-    # Parallel download with 8 workers
-    with ThreadPoolExecutor(max_workers=8) as executor:
+    # Parallel download with 20 workers
+    with ThreadPoolExecutor(max_workers=20) as executor:
         futures = {executor.submit(download_repo, (url, name)): name for url, name in repos}
         success = 0
         
@@ -146,12 +177,21 @@ def download_json_datasets(data_dir: Path) -> int:
     json_dir.mkdir(parents=True, exist_ok=True)
     
     datasets = [
+        # Large JSON files
         ("https://raw.githubusercontent.com/json-iterator/test-data/master/large-file.json", "large.json"),
         ("https://raw.githubusercontent.com/jdorfman/awesome-json-datasets/master/data/census.gov/us-states.json", "us-states.json"),
+        ("https://raw.githubusercontent.com/datasets/finance-vix/master/data/vix-daily.csv", "vix.csv"),
+        ("https://raw.githubusercontent.com/datasets/cpi/master/data/cpi.csv", "cpi.csv"),
+        ("https://raw.githubusercontent.com/datasets/gdp/master/data/gdp.csv", "gdp.csv"),
+        ("https://raw.githubusercontent.com/datasets/population/master/data/population.csv", "population.csv"),
         ("https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt", "shakespeare.txt"),
+        # More JSON
+        ("https://raw.githubusercontent.com/public-apis/public-apis/master/README.md", "public-apis.md"),
+        ("https://raw.githubusercontent.com/ethereum-lists/chains/master/_data/chains.json", "blockchain-chains.json"),
+        ("https://raw.githubusercontent.com/github/gitignore/main/README.md", "gitignore-readme.md"),
     ]
     
-    print(f"Downloading {len(datasets)} JSON/text datasets (parallel)...")
+    print(f"Downloading {len(datasets)} JSON/CSV/MD datasets (15 parallel workers)...")
     
     def download_one(args):
         url, name = args
@@ -160,14 +200,182 @@ def download_json_datasets(data_dir: Path) -> int:
             return True
         return download_file_silent(url, dest)
     
-    with ThreadPoolExecutor(max_workers=10) as executor:
+    with ThreadPoolExecutor(max_workers=15) as executor:
         futures = [executor.submit(download_one, (url, name)) for url, name in datasets]
         success = sum(f.result() for f in tqdm.tqdm(as_completed(futures), total=len(datasets)))
     
     return success
 
 
-def generate_synthetic_data(data_dir: Path, count: int = 1000) -> int:
+def download_web_data(data_dir: Path) -> int:
+    """Download HTML, CSS, JS files from popular sites."""
+    web_dir = data_dir / "web"
+    web_dir.mkdir(parents=True, exist_ok=True)
+    
+    # HTML templates, CSS frameworks
+    urls = [
+        ("https://raw.githubusercontent.com/h5bp/html5-boilerplate/main/dist/index.html", "html5-boilerplate.html"),
+        ("https://raw.githubusercontent.com/twbs/bootstrap/main/dist/css/bootstrap.css", "bootstrap.css"),
+        ("https://raw.githubusercontent.com/necolas/normalize.css/master/normalize.css", "normalize.css"),
+        ("https://raw.githubusercontent.com/microsoft/TypeScript/main/README.md", "typescript-readme.md"),
+        ("https://raw.githubusercontent.com/facebook/react/main/README.md", "react-readme.md"),
+    ]
+    
+    print(f"Downloading {len(urls)} web files (10 parallel workers)...")
+    
+    def download_one(args):
+        url, name = args
+        dest = web_dir / name
+        if dest.exists():
+            return True
+        return download_file_silent(url, dest)
+    
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        futures = [executor.submit(download_one, (url, name)) for url, name in urls]
+        success = sum(f.result() for f in tqdm.tqdm(as_completed(futures), total=len(urls)))
+    
+    return success
+
+
+def download_config_files(data_dir: Path) -> int:
+    """Download config files (YAML, TOML, INI, etc)."""
+    config_dir = data_dir / "configs"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    
+    urls = [
+        ("https://raw.githubusercontent.com/github/docs/main/README.md", "github-docs.md"),
+        ("https://raw.githubusercontent.com/ansible/ansible/devel/examples/ansible.cfg", "ansible.cfg"),
+        ("https://raw.githubusercontent.com/docker/docker.github.io/main/README.md", "docker-readme.md"),
+        ("https://raw.githubusercontent.com/kubernetes/website/main/README.md", "k8s-readme.md"),
+    ]
+    
+    print(f"Downloading {len(urls)} config files (8 parallel workers)...")
+    
+    def download_one(args):
+        url, name = args
+        dest = config_dir / name
+        if dest.exists():
+            return True
+        return download_file_silent(url, dest)
+    
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        futures = [executor.submit(download_one, (url, name)) for url, name in urls]
+        success = sum(f.result() for f in tqdm.tqdm(as_completed(futures), total=len(urls)))
+    
+    return success
+
+
+def download_markdown_docs(data_dir: Path) -> int:
+    """Download markdown documentation files."""
+    md_dir = data_dir / "markdown"
+    md_dir.mkdir(parents=True, exist_ok=True)
+    
+    urls = [
+        ("https://raw.githubusercontent.com/github/gitignore/main/README.md", "gitignore.md"),
+        ("https://raw.githubusercontent.com/ossu/computer-science/main/README.md", "cs-curriculum.md"),
+        ("https://raw.githubusercontent.com/tldr-pages/tldr/main/README.md", "tldr.md"),
+        ("https://raw.githubusercontent.com/30-seconds/30-seconds-of-code/master/README.md", "30s-code.md"),
+        ("https://raw.githubusercontent.com/kamranahmedse/developer-roadmap/master/README.md", "dev-roadmap.md"),
+        ("https://raw.githubusercontent.com/mtdvio/every-programmer-should-know/master/README.md", "prog-should-know.md"),
+        ("https://raw.githubusercontent.com/practical-tutorials/project-based-learning/master/README.md", "project-learning.md"),
+        ("https://raw.githubusercontent.com/danistefanovic/build-your-own-lisp/master/README.md", "build-lisp.md"),
+        ("https://raw.githubusercontent.com/sindresorhus/awesome/main/readme.md", "awesome.md"),
+    ]
+    
+    print(f"Downloading {len(urls)} markdown docs (12 parallel workers)...")
+    
+    def download_one(args):
+        url, name = args
+        dest = md_dir / name
+        if dest.exists():
+            return True
+        return download_file_silent(url, dest)
+    
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        futures = [executor.submit(download_one, (url, name)) for url, name in urls]
+        success = sum(f.result() for f in tqdm.tqdm(as_completed(futures), total=len(urls)))
+    
+    return success
+
+
+def download_log_samples(data_dir: Path) -> int:
+    """Generate sample log files (syslog, nginx, apache, etc)."""
+    log_dir = data_dir / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    
+    print("Generating sample log files...")
+    
+    # Syslog format
+    syslog = []
+    for i in range(1000):
+        syslog.append(f"Jan {random.randint(1,28):02d} {random.randint(0,23):02d}:{random.randint(0,59):02d}:{random.randint(0,59):02d} "
+                     f"server{random.randint(1,10)} sshd[{random.randint(1000,9999)}]: "
+                     f"Accepted publickey for user{random.randint(1,20)} from 192.168.{random.randint(0,255)}.{random.randint(1,254)} port {random.randint(1024,65535)}")
+    (log_dir / "syslog.log").write_text("\n".join(syslog))
+    
+    # Nginx access log
+    nginx = []
+    for i in range(1000):
+        nginx.append(f'{random.randint(1,255)}.{random.randint(1,255)}.{random.randint(1,255)}.{random.randint(1,255)} - - '
+                    f'[{random.randint(1,28)}/{random.choice(["Jan","Feb","Mar"])}/2026:{random.randint(0,23):02d}:{random.randint(0,59):02d}:{random.randint(0,59):02d} +0000] '
+                    f'"GET /path{random.randint(1,100)} HTTP/1.1" {random.choice([200,301,404,500])} {random.randint(100,50000)} "-" "Mozilla/5.0"')
+    (log_dir / "nginx_access.log").write_text("\n".join(nginx))
+    
+    # Apache error log
+    apache = []
+    for i in range(1000):
+        apache.append(f"[{random.choice(['Mon','Tue','Wed'])} {random.choice(['Jan','Feb'])} {random.randint(1,28):02d} "
+                    f"{random.randint(0,23):02d}:{random.randint(0,59):02d}:{random.randint(0,59):02d} 2026] "
+                    f"[core:error] [pid {random.randint(1000,9999)}] [client {random.randint(1,255)}.{random.randint(1,255)}.{random.randint(1,255)}.{random.randint(1,255)}] "
+                    f"File does not exist: /var/www/html/file{random.randint(1,100)}.html")
+    (log_dir / "apache_error.log").write_text("\n".join(apache))
+    
+    # JSON logs
+    json_logs = []
+    for i in range(1000):
+        entry = {
+            "timestamp": f"2026-{random.randint(1,12):02d}-{random.randint(1,28):02d}T{random.randint(0,23):02d}:{random.randint(0,59):02d}:{random.randint(0,59):02d}Z",
+            "level": random.choice(["INFO", "WARN", "ERROR", "DEBUG"]),
+            "service": f"service-{random.randint(1,10)}",
+            "message": f"Processing request {random.randint(1000,9999)}",
+            "duration_ms": random.randint(10, 1000),
+            "user_id": random.randint(1, 10000),
+        }
+        json_logs.append(json.dumps(entry))
+    (log_dir / "json_logs.log").write_text("\n".join(json_logs))
+    
+    return 4
+
+
+def download_binary_samples(data_dir: Path) -> int:
+    """Download/generate binary files (images, small binaries)."""
+    bin_dir = data_dir / "binary"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    
+    print("Generating binary test files...")
+    
+    # Generate random binary files
+    for i in range(20):
+        data = bytes(random.randint(0, 255) for _ in range(random.randint(1000, 10000)))
+        (bin_dir / f"random_{i}.bin").write_bytes(data)
+    
+    # Generate structured binary (like tensor headers)
+    import struct
+    for i in range(10):
+        data = struct.pack("<II", 0x1234, random.randint(100, 1000))  # Magic + size
+        data += bytes(random.randint(0, 255) for _ in range(random.randint(500, 5000)))
+        (bin_dir / f"struct_{i}.bin").write_bytes(data)
+    
+    # Generate compressed-like data (repeated patterns)
+    for i in range(10):
+        pattern = bytes(random.randint(0, 255) for _ in range(16))
+        data = pattern * random.randint(100, 500)
+        (bin_dir / f"pattern_{i}.bin").write_bytes(data)
+    
+    return 40
+
+
+def generate_synthetic_data(data_dir: Path, count: int = 2000) -> int:
     """Generate synthetic structured data for training."""
     synth_dir = data_dir / "synthetic"
     synth_dir.mkdir(parents=True, exist_ok=True)
@@ -176,7 +384,7 @@ def generate_synthetic_data(data_dir: Path, count: int = 1000) -> int:
     
     for i in tqdm.tqdm(range(count)):
         # Randomly choose file type
-        file_type = random.choice(["json", "csv", "xml", "code", "text"])
+        file_type = random.choice(["json", "csv", "xml", "code", "text", "yaml", "toml", "ini", "html", "css", "sql"])
         
         if file_type == "json":
             # Generate nested JSON
@@ -194,9 +402,9 @@ def generate_synthetic_data(data_dir: Path, count: int = 1000) -> int:
             
         elif file_type == "csv":
             # Generate CSV
-            lines = ["id,name,value,category"]
+            lines = ["id,name,value,category,timestamp"]
             for j in range(100):
-                lines.append(f"{j},item_{j},{random.randint(0, 1000)},{random.choice(['A', 'B', 'C'])}")
+                lines.append(f"{j},item_{j},{random.randint(0, 1000)},{random.choice(['A', 'B', 'C'])},2026-01-{random.randint(1,28):02d}")
             (synth_dir / f"data_{i}.csv").write_text("\n".join(lines))
             
         elif file_type == "xml":
@@ -232,6 +440,104 @@ class Class{i}:
 '''
             (synth_dir / f"code_{i}.py").write_text(code)
             
+        elif file_type == "yaml":
+            # Generate YAML
+            yaml = f"""version: "1.0"
+config:
+  id: {i}
+  name: item_{i}
+  settings:
+    enabled: {random.choice(['true', 'false'])}
+    count: {random.randint(1, 100)}
+    values:
+{chr(10).join(f"      - val{j}: {random.randint(0, 100)}" for j in range(5))}
+"""
+            (synth_dir / f"config_{i}.yaml").write_text(yaml)
+            
+        elif file_type == "toml":
+            # Generate TOML
+            toml = f"""[database]
+server = "192.168.{random.randint(1,255)}.{random.randint(1,255)}"
+port = {random.randint(1024, 65535)}
+name = "db_{i}"
+
+[cache]
+enabled = {random.choice(['true', 'false'])}
+ttl = {random.randint(60, 3600)}
+
+[[items]]
+id = {i}
+name = "item_{i}"
+"""
+            (synth_dir / f"config_{i}.toml").write_text(toml)
+            
+        elif file_type == "ini":
+            # Generate INI
+            ini = f"""[section_{i}]
+key1 = value_{i}
+key2 = {random.randint(1, 100)}
+key3 = {random.choice(['true', 'false'])}
+
+[database]
+host = localhost
+port = {random.randint(1024, 65535)}
+"""
+            (synth_dir / f"config_{i}.ini").write_text(ini)
+            
+        elif file_type == "html":
+            # Generate HTML
+            html = f"""<!DOCTYPE html>
+<html>
+<head>
+    <title>Page {i}</title>
+</head>
+<body>
+    <h1>Item {i}</h1>
+    <div class="container">
+        <p>Content for item {i}</p>
+        <ul>
+{chr(10).join(f"            <li>Item {j}</li>" for j in range(10))}
+        </ul>
+    </div>
+</body>
+</html>"""
+            (synth_dir / f"page_{i}.html").write_text(html)
+            
+        elif file_type == "css":
+            # Generate CSS
+            css = f""".container-{i} {{
+    width: {random.randint(100, 1000)}px;
+    height: {random.randint(100, 800)}px;
+    background-color: #{random.randint(0, 255):02x}{random.randint(0, 255):02x}{random.randint(0, 255):02x};
+    margin: {random.randint(0, 50)}px;
+    padding: {random.randint(0, 20)}px;
+}}
+
+.item-{i} {{
+    display: flex;
+    flex-direction: {random.choice(['row', 'column'])};
+    justify-content: {random.choice(['center', 'flex-start', 'flex-end'])};
+}}
+"""
+            (synth_dir / f"style_{i}.css").write_text(css)
+            
+        elif file_type == "sql":
+            # Generate SQL
+            sql = f"""-- Database schema {i}
+CREATE TABLE users_{i} (
+    id INTEGER PRIMARY KEY,
+    name VARCHAR({random.randint(50, 255)}),
+    email VARCHAR({random.randint(100, 255)}),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO users_{i} (id, name, email) VALUES
+{','.join(f"({j}, 'user_{j}', 'user{j}@example.com')" for j in range(5))};
+
+SELECT * FROM users_{i} WHERE id < {random.randint(10, 100)};
+"""
+            (synth_dir / f"query_{i}.sql").write_text(sql)
+            
         else:  # text
             # Generate prose-like text
             words = ["the", "a", "is", "are", "was", "were", "be", "been", "being",
@@ -261,22 +567,20 @@ def extract_all(data_dir: Path) -> None:
     """Extract all archives in data directory."""
     print("Extracting archives...")
     
-    for archive in data_dir.rglob("*.zip"):
+    for archive in tqdm.tqdm(list(data_dir.rglob("*.zip"))):
         extract_dir = archive.parent / archive.stem
         if extract_dir.exists():
             continue
-        print(f"Extracting {archive.name}...")
         try:
             with zipfile.ZipFile(archive, 'r') as zf:
                 zf.extractall(extract_dir)
         except Exception as e:
             print(f"Failed to extract {archive}: {e}")
     
-    for archive in data_dir.rglob("*.tar.gz"):
+    for archive in tqdm.tqdm(list(data_dir.rglob("*.tar.gz"))):
         extract_dir = archive.parent / archive.stem.replace(".tar", "")
         if extract_dir.exists():
             continue
-        print(f"Extracting {archive.name}...")
         try:
             with tarfile.open(archive, 'r:gz') as tf:
                 tf.extractall(extract_dir)
@@ -291,8 +595,19 @@ def count_files(data_dir: Path) -> dict:
         "json": 0,
         "py": 0,
         "js": 0,
+        "ts": 0,
+        "css": 0,
+        "html": 0,
+        "md": 0,
         "csv": 0,
         "xml": 0,
+        "yaml": 0,
+        "yml": 0,
+        "toml": 0,
+        "ini": 0,
+        "sql": 0,
+        "log": 0,
+        "bin": 0,
         "other": 0,
         "total_bytes": 0,
     }
@@ -320,50 +635,77 @@ def prepare_training_data(
     gutenberg_count: int = 5000,
     code: bool = True,
     include_json: bool = True,
+    web: bool = True,
+    configs: bool = True,
+    markdown: bool = True,
+    logs: bool = True,
+    binary: bool = True,
     synthetic: bool = True,
     synthetic_count: int = 2000,
     tinyshakespeare: bool = True,
 ) -> None:
     """
-    Prepare training data from multiple sources.
+    Prepare comprehensive training data from multiple sources.
     
-    Args:
-        data_dir: Directory to store training data
-        gutenberg: Download Gutenberg books
-        gutenberg_count: Number of books to download
-        code: Download code repositories
-        json: Download JSON datasets
-        synthetic: Generate synthetic data
-        synthetic_count: Number of synthetic files
-        tinyshakespeare: Download tinyshakespeare
+    Downloads: books, code, JSON, HTML, CSS, configs, logs, binaries, etc.
     """
     data_dir.mkdir(parents=True, exist_ok=True)
     
     total_files = 0
     
+    print("\n" + "="*60)
+    print("DOWNLOADING TRAINING DATA")
+    print("="*60 + "\n")
+    
     if gutenberg:
         n = download_gutenberg_books(data_dir, gutenberg_count)
         total_files += n
-        print(f"Gutenberg: {n} books")
+        print(f"✓ Gutenberg: {n} books\n")
     
     if code:
         n = download_code_datasets(data_dir)
         total_files += n
-        print(f"Code repos: {n} archives")
+        print(f"✓ Code repos: {n} archives\n")
     
     if include_json:
         n = download_json_datasets(data_dir)
         total_files += n
-        print(f"JSON datasets: {n} files")
+        print(f"✓ JSON/CSV datasets: {n} files\n")
+    
+    if web:
+        n = download_web_data(data_dir)
+        total_files += n
+        print(f"✓ Web files (HTML/CSS/JS): {n} files\n")
+    
+    if configs:
+        n = download_config_files(data_dir)
+        total_files += n
+        print(f"✓ Config files: {n} files\n")
+    
+    if markdown:
+        n = download_markdown_docs(data_dir)
+        total_files += n
+        print(f"✓ Markdown docs: {n} files\n")
+    
+    if logs:
+        n = download_log_samples(data_dir)
+        total_files += n
+        print(f"✓ Log files: {n} files\n")
+    
+    if binary:
+        n = download_binary_samples(data_dir)
+        total_files += n
+        print(f"✓ Binary files: {n} files\n")
     
     if synthetic:
         n = generate_synthetic_data(data_dir, synthetic_count)
         total_files += n
-        print(f"Synthetic: {n} files")
+        print(f"✓ Synthetic files: {n} files\n")
     
     if tinyshakespeare:
         download_tinyshakespeare(data_dir)
         total_files += 1
+        print(f"✓ TinyShakespeare: 1 file\n")
     
     # Extract archives
     extract_all(data_dir)
@@ -374,16 +716,26 @@ def prepare_training_data(
     print("\n" + "=" * 60)
     print("TRAINING DATA SUMMARY")
     print("=" * 60)
-    print(f"Text files (.txt): {counts['txt']}")
-    print(f"JSON files: {counts['json']}")
-    print(f"Python files: {counts['py']}")
-    print(f"JavaScript files: {counts['js']}")
-    print(f"CSV files: {counts['csv']}")
-    print(f"XML files: {counts['xml']}")
-    print(f"Other files: {counts['other']}")
+    print(f"Text files (.txt):     {counts['txt']:,}")
+    print(f"JSON files:            {counts['json']:,}")
+    print(f"Python files (.py):    {counts['py']:,}")
+    print(f"JavaScript (.js):      {counts['js']:,}")
+    print(f"TypeScript (.ts):      {counts['ts']:,}")
+    print(f"CSS files:             {counts['css']:,}")
+    print(f"HTML files:            {counts['html']:,}")
+    print(f"Markdown (.md):        {counts['md']:,}")
+    print(f"CSV files:             {counts['csv']:,}")
+    print(f"XML files:             {counts['xml']:,}")
+    print(f"YAML files:            {counts['yaml'] + counts['yml']:,}")
+    print(f"TOML files:            {counts['toml']:,}")
+    print(f"INI files:             {counts['ini']:,}")
+    print(f"SQL files:             {counts['sql']:,}")
+    print(f"Log files:             {counts['log']:,}")
+    print(f"Binary files:          {counts['bin']:,}")
+    print(f"Other files:           {counts['other']:,}")
     print("-" * 60)
-    print(f"Total size: {counts['total_bytes'] / 1e6:.1f} MB")
-    print(f"Total size: {counts['total_bytes'] / 1e9:.2f} GB")
+    print(f"Total size:            {counts['total_bytes'] / 1e6:,.1f} MB")
+    print(f"Total size:            {counts['total_bytes'] / 1e9:,.2f} GB")
     print("=" * 60)
     
     # Save summary
@@ -395,17 +747,27 @@ def prepare_training_data(
 if __name__ == "__main__":
     import argparse
     
-    parser = argparse.ArgumentParser(description="Prepare training data")
+    parser = argparse.ArgumentParser(description="Prepare comprehensive training data for neural compression")
     parser.add_argument("--data-dir", type=Path, default=Path("./data"))
     parser.add_argument("--gutenberg", action="store_true", default=True)
     parser.add_argument("--gutenberg-count", type=int, default=5000)
     parser.add_argument("--code", action="store_true", default=True)
     parser.add_argument("--include-json", action="store_true", default=True, dest="include_json")
+    parser.add_argument("--web", action="store_true", default=True)
+    parser.add_argument("--configs", action="store_true", default=True)
+    parser.add_argument("--markdown", action="store_true", default=True)
+    parser.add_argument("--logs", action="store_true", default=True)
+    parser.add_argument("--binary", action="store_true", default=True)
     parser.add_argument("--synthetic", action="store_true", default=True)
     parser.add_argument("--synthetic-count", type=int, default=2000)
     parser.add_argument("--no-gutenberg", action="store_true")
     parser.add_argument("--no-code", action="store_true")
     parser.add_argument("--no-json", action="store_true", dest="no_include_json")
+    parser.add_argument("--no-web", action="store_true")
+    parser.add_argument("--no-configs", action="store_true")
+    parser.add_argument("--no-markdown", action="store_true")
+    parser.add_argument("--no-logs", action="store_true")
+    parser.add_argument("--no-binary", action="store_true")
     parser.add_argument("--no-synthetic", action="store_true")
     
     args = parser.parse_args()
@@ -416,6 +778,11 @@ if __name__ == "__main__":
         gutenberg_count=args.gutenberg_count,
         code=args.code and not args.no_code,
         include_json=args.include_json and not args.no_include_json,
+        web=args.web and not args.no_web,
+        configs=args.configs and not args.no_configs,
+        markdown=args.markdown and not args.no_markdown,
+        logs=args.logs and not args.no_logs,
+        binary=args.binary and not args.no_binary,
         synthetic=args.synthetic and not args.no_synthetic,
         synthetic_count=args.synthetic_count,
     )
