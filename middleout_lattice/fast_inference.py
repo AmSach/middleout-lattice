@@ -143,10 +143,16 @@ class FastCompressor:
         # Add batch dimension
         if context.ndim == 1:
             context = context.reshape(1, -1)
-        
+
         if self.backend == "onnx":
             outputs = self.session.run(None, {self.input_name: context})
-            logits = outputs[0][0, -1, :]  # Last position
+            logits = outputs[0]
+            if logits.ndim == 3:
+                logits = logits[0, -1, :]
+            elif logits.ndim == 2:
+                logits = logits[0]
+            else:
+                raise ValueError(f"Unexpected ONNX output shape: {logits.shape}")
         else:
             import torch
             with torch.no_grad():
