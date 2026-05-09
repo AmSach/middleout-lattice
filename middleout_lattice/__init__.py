@@ -10,6 +10,10 @@ def _missing_range_coder(*args, **kwargs):
     raise ImportError("range_coder is required for neural codec helpers. Install the 'range-coder' package to use compress_with_model/decompress_with_model.")
 
 
+def _missing_fast_inference(*args, **kwargs):
+    raise ImportError("fast_inference requires optional compression backends. Install the extra dependencies to use FastCompressor/benchmark_all_backends.")
+
+
 try:
     from .neural_codec import (
         compress_with_model,
@@ -29,8 +33,13 @@ except ImportError:
     decompress_file = _missing_range_coder
     benchmark = _missing_range_coder
 
+try:
+    from .fast_inference import FastCompressor, benchmark_all_backends
+except ImportError:
+    FastCompressor = _missing_fast_inference
+    benchmark_all_backends = _missing_fast_inference
+
 from .legacy_model import load_legacy_model
-from .fast_inference import FastCompressor, benchmark_all_backends
 
 __all__ = [
     # Archive
