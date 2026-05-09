@@ -510,7 +510,7 @@ def main():
     parser.add_argument("--benchmark", action="store_true", help="Benchmark model")
     parser.add_argument("--data-dir", type=Path, default=Path("./data"), help="Data directory")
     parser.add_argument("--output", type=Path, default=Path("./checkpoints/model.pt"), help="Output model path")
-    parser.add_argument("--model-config", choices=["small", "medium", "large"], default="medium", help="Model size")
+    parser.add_argument("--model-config", choices=["tiny", "small", "medium", "large"], default="tiny", help="Model size")
     parser.add_argument("--epochs", type=int, default=10, help="Number of epochs")
     parser.add_argument("--batch-size", type=int, default=16, help="Batch size")
     parser.add_argument("--lr", type=float, default=3e-4, help="Learning rate")

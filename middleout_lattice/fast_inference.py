@@ -6,6 +6,9 @@ instead of calling the model once per byte.
 """
 from __future__ import annotations
 
+import bz2
+import gzip
+import lzma
 import os
 import struct
 import tempfile
@@ -28,6 +31,27 @@ def _probs_to_cumfreq(probs: np.ndarray, scale: int = 65536) -> list[int]:
     return cum_freq
 
 
+def _auto_context_len(config) -> int:
+    context = getattr(config, "context_len", 256)
+    if context <= 256:
+        return context
+    if context <= 1024:
+        return 256
+    if context <= 2048:
+        return 192
+    return 128
+
+
+def _auto_chunk_size(context_len: int) -> int:
+    if context_len <= 128:
+        return 1024
+    if context_len <= 192:
+        return 768
+    if context_len <= 256:
+        return 512
+    return 256
+
+
 class FastCompressor:
     """Fast neural compression with multiple backend support."""
 
@@ -36,15 +60,16 @@ class FastCompressor:
         model_path: str | Path,
         backend: Literal["auto", "pytorch", "onnx", "tensorrt"] = "auto",
         device: str = "cpu",
-        context_len: int = 256,
-        chunk_size: int = 128,
+        context_len: int | None = None,
+        chunk_size: int | None = None,
     ):
         self.model_path = Path(model_path)
         self.device = device
-        self.context_len = max(1, context_len)
-        self.chunk_size = max(1, chunk_size)
         self.session = None
         self.model = None
+        self._config = None
+        self._default_context_len = context_len
+        self._default_chunk_size = chunk_size
 
         if backend == "auto":
             backend = self._detect_backend()
@@ -58,6 +83,18 @@ class FastCompressor:
             self._load_tensorrt()
         else:
             self._load_pytorch()
+
+        if self._default_context_len is None:
+            self.context_len = _auto_context_len(self._config)
+        else:
+            self.context_len = max(1, self._default_context_len)
+
+        if self._default_chunk_size is None:
+            self.chunk_size = _auto_chunk_size(self.context_len)
+        else:
+            self.chunk_size = max(1, self._default_chunk_size)
+
+        print(f"Auto settings: context_len={self.context_len}, chunk_size={self.chunk_size}")
 
     def _detect_backend(self) -> str:
         suffix = self.model_path.suffix
@@ -84,6 +121,7 @@ class FastCompressor:
         print(f"Loading PyTorch model from: {self.model_path}")
         self.model = load_model(str(self.model_path), device=self.device)
         self.model.eval()
+        self._config = self.model.config
         print(f"✓ Model loaded: {self.model.count_params():,} params")
 
     def _load_onnx(self):
@@ -98,6 +136,7 @@ class FastCompressor:
 
         self.session = ort.InferenceSession(str(self.model_path), providers=providers)
         self.input_name = self.session.get_inputs()[0].name
+        self._config = type("Cfg", (), {"context_len": 256})()
 
         print("✓ ONNX session created")
         print(f"  Providers: {self.session.get_providers()}")
@@ -228,6 +267,77 @@ class FastCompressor:
             return self.get_probs(context)
 
         return decompress_with_probs_fn(probs_fn, compressed, context_len=self.context_len)
+
+    def benchmark_formats(self, files: list[Path]) -> dict:
+        rows = []
+        totals = {
+            "original_bytes": 0,
+            "neural_bytes": 0,
+            "bz2_bytes": 0,
+            "gzip_bytes": 0,
+            "xz_bytes": 0,
+            "neural_time": 0.0,
+            "bz2_time": 0.0,
+            "gzip_time": 0.0,
+            "xz_time": 0.0,
+        }
+
+        for file_path in files:
+            if not file_path.is_file():
+                continue
+            data = file_path.read_bytes()
+            if not data:
+                continue
+
+            row = {"file": file_path.name, "original_bytes": len(data)}
+
+            start = time.perf_counter()
+            neural = self.compress(data)
+            row["neural_bytes"] = len(neural)
+            row["neural_time"] = time.perf_counter() - start
+            row["neural_ratio"] = len(data) / len(neural)
+            row["neural_ok"] = self.decompress(neural) == data
+
+            start = time.perf_counter()
+            bz2_c = bz2.compress(data, compresslevel=9)
+            row["bz2_bytes"] = len(bz2_c)
+            row["bz2_time"] = time.perf_counter() - start
+            row["bz2_ratio"] = len(data) / len(bz2_c)
+
+            start = time.perf_counter()
+            gzip_c = gzip.compress(data, compresslevel=9)
+            row["gzip_bytes"] = len(gzip_c)
+            row["gzip_time"] = time.perf_counter() - start
+            row["gzip_ratio"] = len(data) / len(gzip_c)
+
+            start = time.perf_counter()
+            xz_c = lzma.compress(data, preset=9)
+            row["xz_bytes"] = len(xz_c)
+            row["xz_time"] = time.perf_counter() - start
+            row["xz_ratio"] = len(data) / len(xz_c)
+
+            rows.append(row)
+            totals["original_bytes"] += len(data)
+            totals["neural_bytes"] += len(neural)
+            totals["bz2_bytes"] += len(bz2_c)
+            totals["gzip_bytes"] += len(gzip_c)
+            totals["xz_bytes"] += len(xz_c)
+            totals["neural_time"] += row["neural_time"]
+            totals["bz2_time"] += row["bz2_time"]
+            totals["gzip_time"] += row["gzip_time"]
+            totals["xz_time"] += row["xz_time"]
+
+        summary = {
+            "rows": rows,
+            "totals": totals,
+            "ratios": {
+                "neural": totals["original_bytes"] / max(1, totals["neural_bytes"]),
+                "bz2": totals["original_bytes"] / max(1, totals["bz2_bytes"]),
+                "gzip": totals["original_bytes"] / max(1, totals["gzip_bytes"]),
+                "xz": totals["original_bytes"] / max(1, totals["xz_bytes"]),
+            },
+        }
+        return summary
 
 
 def benchmark_all_backends(model_path: str | Path, context_len: int = 256) -> dict:

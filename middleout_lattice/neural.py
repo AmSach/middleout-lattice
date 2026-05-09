@@ -25,6 +25,16 @@ class ModelConfig:
     bias: bool = True
     
     @classmethod
+    def tiny(cls) -> "ModelConfig":
+        return cls(
+            embed_dim=192,
+            n_layers=4,
+            n_heads=3,
+            ff_dim=768,
+            context_len=256,
+        )
+    
+    @classmethod
     def small(cls) -> "ModelConfig":
         return cls(
             embed_dim=256,

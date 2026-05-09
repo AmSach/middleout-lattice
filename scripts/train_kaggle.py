@@ -22,7 +22,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Kaggle training for MiddleOut Lattice")
     parser.add_argument("--data-dir", type=Path, default=Path("/kaggle/working/data"))
     parser.add_argument("--output-dir", type=Path, default=Path("/kaggle/working/checkpoints"))
-    parser.add_argument("--model-config", choices=["small", "medium", "large"], default="small")
+    parser.add_argument("--model-config", choices=["tiny", "small", "medium", "large"], default="tiny")
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--seq-len", type=int, default=512)

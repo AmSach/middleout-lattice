@@ -44,7 +44,7 @@ def main():
     parser = argparse.ArgumentParser(description="Lightning AI training for neural compression")
     parser.add_argument("--data-dir", type=Path, default=None)
     parser.add_argument("--output", type=Path, default=None)
-    parser.add_argument("--model-config", choices=["small", "medium", "large"], default="large")
+    parser.add_argument("--model-config", choices=["tiny", "small", "medium", "large"], default="large")
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--gutenberg-count", type=int, default=5000)
