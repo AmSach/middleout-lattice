@@ -26,11 +26,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--seq-len", type=int, default=512)
-    parser.add_argument("--lr", type=float, default=3e-4)
-    parser.add_argument("--max-steps", type=int, default=800)
+    parser.add_argument("--lr", type=float, default=5e-4)
+    parser.add_argument("--max-steps", type=int, default=5000)
     parser.add_argument("--save-every", type=int, default=50)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--gutenberg", action="store_true")
+    parser.add_argument("--gutenberg-count", type=int, default=5000)
     parser.add_argument("--skip-prepare", action="store_true")
     return parser.parse_args()
 
@@ -58,7 +59,7 @@ def main() -> None:
             torch.set_float32_matmul_precision("high")
 
     if not args.skip_prepare and not any(args.data_dir.rglob("*")):
-        prepare_data(args.data_dir, gutenberg=args.gutenberg)
+        prepare_data(args.data_dir, gutenberg=args.gutenberg, gutenberg_count=args.gutenberg_count)
 
     model = make_model(args.model_config, args.seq_len)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

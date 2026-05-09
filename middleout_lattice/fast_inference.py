@@ -21,6 +21,21 @@ import torch
 import torch.nn.functional as F
 from range_coder import RangeDecoder, RangeEncoder
 
+try:
+    import zstandard as zstd
+except ImportError:
+    zstd = None
+
+try:
+    import brotli
+except ImportError:
+    brotli = None
+
+try:
+    import lz4.frame as lz4f
+except ImportError:
+    lz4f = None
+
 
 def _probs_to_cumfreq(probs: np.ndarray, scale: int = 65536) -> list[int]:
     freqs = (probs * scale).astype(int)
@@ -50,6 +65,31 @@ def _auto_chunk_size(context_len: int) -> int:
     if context_len <= 256:
         return 512
     return 256
+
+
+def _optional_file_compressors() -> list[tuple[str, object, object]]:
+    compressors: list[tuple[str, object, object]] = []
+    if zstd is not None:
+        compressors.append(("zstd", lambda data: zstd.ZstdCompressor(level=19).compress(data), lambda data: zstd.ZstdDecompressor().decompress(data)))
+    if brotli is not None:
+        compressors.append(("brotli", lambda data: brotli.compress(data, quality=11), lambda data: brotli.decompress(data)))
+    if lz4f is not None:
+        compressors.append(("lz4", lambda data: lz4f.compress(data, compression_level=lz4f.COMPRESSIONLEVEL_MAX), lambda data: lz4f.decompress(data)))
+    return compressors
+
+
+def _auto_tune_settings(file_size: int, config) -> tuple[int, int]:
+    base_context = _auto_context_len(config)
+    if file_size < 1_000_000:
+        context = min(base_context, 128)
+        chunk = 1024
+    elif file_size < 10_000_000:
+        context = min(base_context, 192)
+        chunk = 768
+    else:
+        context = base_context
+        chunk = 512
+    return context, chunk
 
 
 class FastCompressor:
@@ -213,6 +253,9 @@ class FastCompressor:
 
     def compress(self, data: bytes) -> bytes:
         """Compress data using batched model predictions."""
+        self.context_len, self.chunk_size = _auto_tune_settings(len(data), self._config)
+        print(f"Auto-tuned: context_len={self.context_len}, chunk_size={self.chunk_size}")
+
         with tempfile.NamedTemporaryFile(delete=False) as f:
             tmp_path = f.name
 
@@ -281,6 +324,11 @@ class FastCompressor:
             "gzip_time": 0.0,
             "xz_time": 0.0,
         }
+        optional_stats = {}
+        optional_bins = _optional_file_compressors()
+        for name, _, _ in optional_bins:
+            totals[f"{name}_bytes"] = 0
+            totals[f"{name}_time"] = 0.0
 
         for file_path in files:
             if not file_path.is_file():
@@ -289,7 +337,11 @@ class FastCompressor:
             if not data:
                 continue
 
-            row = {"file": file_path.name, "original_bytes": len(data)}
+            tuned_context, tuned_chunk = _auto_tune_settings(len(data), self._config)
+            old_context, old_chunk = self.context_len, self.chunk_size
+            self.context_len, self.chunk_size = tuned_context, tuned_chunk
+
+            row = {"file": file_path.name, "original_bytes": len(data), "context_len": tuned_context, "chunk_size": tuned_chunk}
 
             start = time.perf_counter()
             neural = self.compress(data)
@@ -316,16 +368,29 @@ class FastCompressor:
             row["xz_time"] = time.perf_counter() - start
             row["xz_ratio"] = len(data) / len(xz_c)
 
+            for name, comp_fn, decomp_fn in optional_bins:
+                start = time.perf_counter()
+                comp = comp_fn(data)
+                row[f"{name}_bytes"] = len(comp)
+                row[f"{name}_time"] = time.perf_counter() - start
+                row[f"{name}_ratio"] = len(data) / len(comp)
+                row[f"{name}_ok"] = decomp_fn(comp) == data
+
             rows.append(row)
             totals["original_bytes"] += len(data)
             totals["neural_bytes"] += len(neural)
             totals["bz2_bytes"] += len(bz2_c)
             totals["gzip_bytes"] += len(gzip_c)
             totals["xz_bytes"] += len(xz_c)
+            for name, _, _ in optional_bins:
+                totals[f"{name}_bytes"] += row[f"{name}_bytes"]
+                totals[f"{name}_time"] += row[f"{name}_time"]
             totals["neural_time"] += row["neural_time"]
             totals["bz2_time"] += row["bz2_time"]
             totals["gzip_time"] += row["gzip_time"]
             totals["xz_time"] += row["xz_time"]
+
+            self.context_len, self.chunk_size = old_context, old_chunk
 
         summary = {
             "rows": rows,
@@ -335,7 +400,9 @@ class FastCompressor:
                 "bz2": totals["original_bytes"] / max(1, totals["bz2_bytes"]),
                 "gzip": totals["original_bytes"] / max(1, totals["gzip_bytes"]),
                 "xz": totals["original_bytes"] / max(1, totals["xz_bytes"]),
+                **{name: totals["original_bytes"] / max(1, totals[f"{name}_bytes"]) for name, _, _ in optional_bins},
             },
+            "optional": [name for name, _, _ in optional_bins],
         }
         return summary
 
