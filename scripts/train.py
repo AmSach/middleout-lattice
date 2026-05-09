@@ -78,19 +78,16 @@ class TrainingConfig:
         if not torch.cuda.is_available():
             return self.batch_size
         
-        # Get GPU memory
         gpu_mem = torch.cuda.get_device_properties(0).total_memory / 1e9
         num_gpus = torch.cuda.device_count()
         
-        # Base batch size per GB of VRAM per GPU
         if self.model_config == "small":
             base_per_gb = 4
         elif self.model_config == "medium":
             base_per_gb = 2
-        else:  # large
+        else:
             base_per_gb = 1
         
-        # Calculate optimal batch size
         total_batch = int(gpu_mem * base_per_gb * num_gpus)
         return max(1, min(total_batch, self.batch_size))
 
@@ -110,6 +107,10 @@ class ByteDataset(IterableDataset):
         self.files = self._find_files()
     
     def _find_files(self) -> list[Path]:
+        shard_dir = self.data_dir / "train_shards"
+        shard_files = sorted(shard_dir.glob("shard_*.txt"))
+        if shard_files:
+            return shard_files
         files = []
         for ext in ["*.txt", "*.md", "*.json", "*.py", "*.js", "*.ts", "*.html", "*.css", "*.c", "*.cpp", "*.h", "*.java", "*.go", "*.rs", "*.sh"]:
             files.extend(self.data_dir.rglob(ext))
@@ -119,8 +120,13 @@ class ByteDataset(IterableDataset):
         if self.shuffle_files:
             random.shuffle(self.files)
         
+        worker = torch.utils.data.get_worker_info()
+        files = self.files
+        if worker is not None and len(files) > 1:
+            files = files[worker.id::worker.num_workers]
+        
         buffer = []
-        for file_path in self.files:
+        for file_path in files:
             try:
                 data = file_path.read_bytes()
                 buffer.extend(data)
@@ -128,11 +134,9 @@ class ByteDataset(IterableDataset):
                 while len(buffer) >= self.seq_len + 1:
                     chunk = buffer[:self.seq_len + 1]
                     buffer = buffer[self.seq_len:]
-                    
                     x = torch.tensor(chunk[:-1], dtype=torch.long)
                     y = torch.tensor(chunk[1:], dtype=torch.long)
                     yield x, y
-                    
             except Exception as e:
                 print(f"Warning: failed to read {file_path}: {e}")
                 continue
@@ -140,7 +144,6 @@ class ByteDataset(IterableDataset):
         while len(buffer) >= self.seq_len + 1:
             chunk = buffer[:self.seq_len + 1]
             buffer = buffer[self.seq_len:]
-            
             x = torch.tensor(chunk[:-1], dtype=torch.long)
             y = torch.tensor(chunk[1:], dtype=torch.long)
             yield x, y
@@ -166,7 +169,6 @@ def train_epoch(
     total_loss = 0.0
     num_batches = 0
     
-    # Handle DataParallel wrapper
     actual_model = model.module if isinstance(model, nn.DataParallel) else model
     
     pbar = tqdm(dataloader, desc=f"Epoch {epoch}")
@@ -209,14 +211,12 @@ def train(config: TrainingConfig) -> None:
     device = torch.device(config.device if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
     
-    # Auto-detect GPUs
     if torch.cuda.is_available():
         num_gpus = torch.cuda.device_count()
         gpu_name = torch.cuda.get_device_name(0)
         gpu_mem = torch.cuda.get_device_properties(0).total_memory / 1e9
         print(f"GPUs available: {num_gpus}x {gpu_name} ({gpu_mem:.1f} GB each)")
         
-        # Auto-adjust batch size
         auto_batch = config.auto_batch_size()
         if auto_batch != config.batch_size:
             print(f"Auto-adjusted batch size: {config.batch_size} → {auto_batch}")
@@ -224,7 +224,6 @@ def train(config: TrainingConfig) -> None:
     
     model_cfg = config.model_config_obj()
     
-    # Auto-adjust seq_len to match model context
     seq_len = config.get_seq_len()
     if seq_len != config.seq_len:
         print(f"Auto-adjusted seq_len: {config.seq_len} → {seq_len} (model context_len)")
@@ -235,7 +234,6 @@ def train(config: TrainingConfig) -> None:
     
     model = ByteTransformer(model_cfg)
     
-    # Multi-GPU support
     if torch.cuda.is_available() and torch.cuda.device_count() > 1 and config.use_multi_gpu:
         print(f"Using {torch.cuda.device_count()} GPUs with DataParallel")
         model = nn.DataParallel(model)
@@ -510,7 +508,7 @@ def main():
     parser.add_argument("--benchmark", action="store_true", help="Benchmark model")
     parser.add_argument("--data-dir", type=Path, default=Path("./data"), help="Data directory")
     parser.add_argument("--output", type=Path, default=Path("./checkpoints/model.pt"), help="Output model path")
-    parser.add_argument("--model-config", choices=["tiny", "small", "medium", "large"], default="tiny", help="Model size")
+    parser.add_argument("--model-config", choices=["small", "medium", "large"], default="medium", help="Model size")
     parser.add_argument("--epochs", type=int, default=10, help="Number of epochs")
     parser.add_argument("--batch-size", type=int, default=16, help="Batch size")
     parser.add_argument("--lr", type=float, default=3e-4, help="Learning rate")
