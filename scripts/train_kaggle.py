@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import math
-import os
 import shutil
 import sys
 from pathlib import Path
@@ -24,6 +23,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--data-dir", type=Path, default=Path("/kaggle/working/data"))
     parser.add_argument("--output-dir", type=Path, default=Path("/kaggle/working/checkpoints"))
     parser.add_argument("--model-config", choices=["tiny", "small", "medium", "large"], default="tiny")
+    parser.add_argument("--data-profile", choices=["fast", "balanced", "full"], default="balanced")
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--seq-len", type=int, default=512)
@@ -32,18 +32,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--save-every", type=int, default=100)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--skip-prepare", action="store_true")
-    parser.add_argument("--gutenberg-count", type=int, default=5000)
-    parser.add_argument("--synthetic-count", type=int, default=2000)
-    parser.add_argument("--no-gutenberg", action="store_true")
-    parser.add_argument("--no-code", action="store_true")
-    parser.add_argument("--no-json", action="store_true")
-    parser.add_argument("--no-web", action="store_true")
-    parser.add_argument("--no-configs", action="store_true")
-    parser.add_argument("--no-markdown", action="store_true")
-    parser.add_argument("--no-logs", action="store_true")
-    parser.add_argument("--no-binary", action="store_true")
-    parser.add_argument("--no-synthetic", action="store_true")
-    parser.add_argument("--no-tinyshakespeare", action="store_true")
     return parser.parse_args()
 
 
@@ -58,22 +46,56 @@ def make_model(model_config: str, seq_len: int) -> ByteTransformer:
     return ByteTransformer(cfg)
 
 
+def profile_kwargs(profile: str) -> dict:
+    if profile == "fast":
+        return {
+            "gutenberg": False,
+            "gutenberg_count": 0,
+            "code": False,
+            "include_json": False,
+            "web": False,
+            "configs": False,
+            "markdown": False,
+            "logs": True,
+            "binary": True,
+            "synthetic": True,
+            "synthetic_count": 300,
+            "tinyshakespeare": True,
+        }
+    if profile == "balanced":
+        return {
+            "gutenberg": False,
+            "gutenberg_count": 0,
+            "code": False,
+            "include_json": True,
+            "web": False,
+            "configs": False,
+            "markdown": False,
+            "logs": True,
+            "binary": True,
+            "synthetic": True,
+            "synthetic_count": 1000,
+            "tinyshakespeare": True,
+        }
+    return {
+        "gutenberg": True,
+        "gutenberg_count": 1000,
+        "code": True,
+        "include_json": True,
+        "web": True,
+        "configs": True,
+        "markdown": True,
+        "logs": True,
+        "binary": True,
+        "synthetic": True,
+        "synthetic_count": 2000,
+        "tinyshakespeare": True,
+    }
+
+
 def prepare_all_data(args: argparse.Namespace) -> None:
-    prepare_training_data(
-        data_dir=args.data_dir,
-        gutenberg=not args.no_gutenberg,
-        gutenberg_count=args.gutenberg_count,
-        code=not args.no_code,
-        include_json=not args.no_json,
-        web=not args.no_web,
-        configs=not args.no_configs,
-        markdown=not args.no_markdown,
-        logs=not args.no_logs,
-        binary=not args.no_binary,
-        synthetic=not args.no_synthetic,
-        synthetic_count=args.synthetic_count,
-        tinyshakespeare=not args.no_tinyshakespeare,
-    )
+    kwargs = profile_kwargs(args.data_profile)
+    prepare_training_data(data_dir=args.data_dir, **kwargs)
 
 
 def main() -> None:
