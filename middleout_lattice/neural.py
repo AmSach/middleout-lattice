@@ -99,12 +99,6 @@ class CausalSelfAttention(nn.Module):
         self.qkv = nn.Linear(config.embed_dim, 3 * config.embed_dim, bias=config.bias)
         self.proj = nn.Linear(config.embed_dim, config.embed_dim, bias=config.bias)
         self.dropout = nn.Dropout(config.dropout)
-        
-        self.register_buffer(
-            "causal_mask",
-            torch.tril(torch.ones(config.context_len, config.context_len))
-            .view(1, 1, config.context_len, config.context_len)
-        )
     
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         B, T, C = x.shape
@@ -112,16 +106,29 @@ class CausalSelfAttention(nn.Module):
         qkv = self.qkv(x).reshape(B, T, 3, self.n_heads, self.head_dim).permute(2, 0, 3, 1, 4)
         q, k, v = qkv[0], qkv[1], qkv[2]
         
-        scale = 1.0 / math.sqrt(self.head_dim)
-        attn = q @ k.transpose(-2, -1) * scale
-        attn = attn.masked_fill(self.causal_mask[:, :, :T, :T] == 0, float('-inf'))
-        attn = F.softmax(attn, dim=-1)
-        attn = self.dropout(attn)
+        if hasattr(F, "scaled_dot_product_attention"):
+            out = F.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                attn_mask=None,
+                dropout_p=self.dropout.p if self.training else 0.0,
+                is_causal=True,
+            )
+        else:
+            scale = 1.0 / math.sqrt(self.head_dim)
+            attn = q @ k.transpose(-2, -1) * scale
+            mask = torch.triu(
+                torch.ones(T, T, device=x.device, dtype=torch.bool),
+                diagonal=1,
+            )
+            attn = attn.masked_fill(mask, torch.finfo(attn.dtype).min)
+            attn = F.softmax(attn, dim=-1)
+            attn = self.dropout(attn)
+            out = attn @ v
         
-        out = attn @ v
         out = out.transpose(1, 2).reshape(B, T, C)
-        out = self.proj(out)
-        return out
+        return self.proj(out)
 
 
 class SwiGLU(nn.Module):
