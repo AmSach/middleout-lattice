@@ -37,11 +37,13 @@ def parse_args() -> argparse.Namespace:
 
 
 def make_model(model_config: str, seq_len: int) -> ByteTransformer:
-    cfg = {
+    configs = {
+        "tiny": ModelConfig.tiny(),
         "small": ModelConfig.small(),
         "medium": ModelConfig.medium(),
         "large": ModelConfig.large(),
-    }[model_config]
+    }
+    cfg = configs[model_config]
     cfg.context_len = seq_len
     return ByteTransformer(cfg)
 
