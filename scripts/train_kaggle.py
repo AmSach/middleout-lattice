@@ -14,7 +14,8 @@ from torch.utils.data import DataLoader
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from scripts.train import ByteDataset, collate_fn, prepare_data
+from scripts.prepare_data import prepare_training_data
+from scripts.train import ByteDataset, collate_fn
 from middleout_lattice.neural import ByteTransformer, ModelConfig, save_model
 
 
@@ -28,24 +29,51 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seq-len", type=int, default=512)
     parser.add_argument("--lr", type=float, default=5e-4)
     parser.add_argument("--max-steps", type=int, default=5000)
-    parser.add_argument("--save-every", type=int, default=50)
+    parser.add_argument("--save-every", type=int, default=100)
     parser.add_argument("--num-workers", type=int, default=2)
-    parser.add_argument("--gutenberg", action="store_true")
-    parser.add_argument("--gutenberg-count", type=int, default=5000)
     parser.add_argument("--skip-prepare", action="store_true")
+    parser.add_argument("--gutenberg-count", type=int, default=5000)
+    parser.add_argument("--synthetic-count", type=int, default=2000)
+    parser.add_argument("--no-gutenberg", action="store_true")
+    parser.add_argument("--no-code", action="store_true")
+    parser.add_argument("--no-json", action="store_true")
+    parser.add_argument("--no-web", action="store_true")
+    parser.add_argument("--no-configs", action="store_true")
+    parser.add_argument("--no-markdown", action="store_true")
+    parser.add_argument("--no-logs", action="store_true")
+    parser.add_argument("--no-binary", action="store_true")
+    parser.add_argument("--no-synthetic", action="store_true")
+    parser.add_argument("--no-tinyshakespeare", action="store_true")
     return parser.parse_args()
 
 
 def make_model(model_config: str, seq_len: int) -> ByteTransformer:
-    configs = {
+    cfg = {
         "tiny": ModelConfig.tiny(),
         "small": ModelConfig.small(),
         "medium": ModelConfig.medium(),
         "large": ModelConfig.large(),
-    }
-    cfg = configs[model_config]
+    }[model_config]
     cfg.context_len = seq_len
     return ByteTransformer(cfg)
+
+
+def prepare_all_data(args: argparse.Namespace) -> None:
+    prepare_training_data(
+        data_dir=args.data_dir,
+        gutenberg=not args.no_gutenberg,
+        gutenberg_count=args.gutenberg_count,
+        code=not args.no_code,
+        include_json=not args.no_json,
+        web=not args.no_web,
+        configs=not args.no_configs,
+        markdown=not args.no_markdown,
+        logs=not args.no_logs,
+        binary=not args.no_binary,
+        synthetic=not args.no_synthetic,
+        synthetic_count=args.synthetic_count,
+        tinyshakespeare=not args.no_tinyshakespeare,
+    )
 
 
 def main() -> None:
@@ -60,8 +88,10 @@ def main() -> None:
         if hasattr(torch, "set_float32_matmul_precision"):
             torch.set_float32_matmul_precision("high")
 
-    if not args.skip_prepare and not any(args.data_dir.rglob("*")):
-        prepare_data(args.data_dir, gutenberg=args.gutenberg, gutenberg_count=args.gutenberg_count)
+    if not args.skip_prepare:
+        prepare_all_data(args)
+    elif not any(args.data_dir.rglob("*")):
+        raise RuntimeError("--skip-prepare was set but the data directory is empty")
 
     model = make_model(args.model_config, args.seq_len)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -85,7 +115,7 @@ def main() -> None:
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01, betas=(0.9, 0.95))
 
     def lr_lambda(step: int) -> float:
-        warmup = 250
+        warmup = min(500, max(50, args.max_steps // 10))
         if step < warmup:
             return max(1e-8, step / max(1, warmup))
         return 1.0
