@@ -40,6 +40,7 @@ except ImportError:
     benchmark_all_backends = _missing_fast_inference
 
 from .legacy_model import load_legacy_model
+from .hybrid import HybridCompressor, HybridStore, compress_directory as compress_hybrid_directory, decompress_directory as decompress_hybrid_directory
 
 __all__ = [
     # Archive

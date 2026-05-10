@@ -15,6 +15,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.request
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -40,7 +41,7 @@ PROFILE_SETTINGS = {
     },
     "balanced": {
         "shards": 8,
-        "weights": [8, 7, 4, 4, 3, 3, 3, 3, 4, 3, 3, 3, 3, 3, 3, 1],
+        "weights": [8, 7, 4, 4, 3, 3, 3, 3, 4, 3, 3, 3, 3, 3, 3, 1, 1],
         "kinds": [
             "text",
             "code",
@@ -58,6 +59,7 @@ PROFILE_SETTINGS = {
             "log",
             "sql",
             "bin",
+            "pdf",
         ],
     },
     "full": {
@@ -89,12 +91,45 @@ PROFILE_SETTINGS = {
     },
 }
 
+RICH_SEED_SOURCES = {
+    "pdf": [
+        ("sample-empty.pdf", "https://samplelib.com/pdf/sample-empty.pdf"),
+        ("sample1.pdf", "https://samplelib.com/pdf/sample1.pdf"),
+        ("sample5.pdf", "https://samplelib.com/pdf/sample5.pdf"),
+        ("sample-table.pdf", "https://samplelib.com/pdf/sample-table.pdf"),
+        ("sample-form.pdf", "https://samplelib.com/pdf/sample-form.pdf"),
+    ],
+    "excel": [
+        ("sample-empty.xls", "https://samplelib.com/xls/sample-empty.xls"),
+        ("sample-simple-1.xls", "https://samplelib.com/xls/sample-simple-1.xls"),
+        ("sample-simple-2.xls", "https://samplelib.com/xls/sample-simple-2.xls"),
+        ("sample-heavy-1.xls", "https://samplelib.com/xls/sample-heavy-1.xls"),
+        ("sample-1-sheet.xlsx", "https://raw.githubusercontent.com/frictionlessdata/datasets/main/files/excel/sample-1-sheet.xlsx"),
+    ],
+    "images": [
+        ("sample-red-1x1.png", "https://samplelib.com/png/sample-red-1x1.png"),
+        ("sample-alpha-circle-400x300.png", "https://samplelib.com/png/sample-alpha-circle-400x300.png"),
+        ("sample-alpha-gradient-400x300.png", "https://samplelib.com/png/sample-alpha-gradient-400x300.png"),
+        ("sample-blue-100x75.png", "https://samplelib.com/png/sample-blue-100x75.png"),
+        ("sample-green-100x75.png", "https://samplelib.com/png/sample-green-100x75.png"),
+    ],
+    "videos": [
+        ("sample-5s.mp4", "https://samplelib.com/mp4/sample-5s.mp4"),
+        ("sample-10s-360p.mp4", "https://samplelib.com/mp4/sample-10s-360p.mp4"),
+        ("sample-5s.webm", "https://samplelib.com/webm/sample-5s.webm"),
+        ("sample-10s-360p.webm", "https://samplelib.com/webm/sample-10s-360p.webm"),
+    ],
+}
+
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Kaggle all-in-one trainer for MiddleOut Lattice")
     p.add_argument("--data-dir", type=Path, default=Path("/kaggle/working/middleout-runs/data"))
     p.add_argument("--output-dir", type=Path, default=Path("/kaggle/working/middleout-runs/output"))
     p.add_argument("--release-dir", type=Path, default=Path("/kaggle/working/middleout-runs/release"))
+    p.add_argument("--extra-data-dir", type=Path, default=None)
+    p.add_argument("--download-rich-sources", action="store_true", default=True)
+    p.add_argument("--no-download-rich-sources", action="store_false", dest="download_rich_sources")
     p.add_argument("--model-config", choices=["tiny", "small", "medium"], default="small")
     p.add_argument("--data-profile", choices=list(PROFILE_SETTINGS.keys()), default="balanced")
     p.add_argument("--seq-len", type=int, default=256)
@@ -152,7 +187,7 @@ def _args_to_cli(args: argparse.Namespace) -> list[str]:
         if isinstance(value, bool):
             if value:
                 cli.append(flag)
-        else:
+        elif value is not None:
             cli.extend([flag, str(value)])
     return cli
 
@@ -225,6 +260,24 @@ def seed_files(root: Path) -> list[Path]:
     return sorted(files)[:256]
 
 
+def download_rich_sources(data_dir: Path) -> list[Path]:
+    rich_dir = data_dir / "rich_sources"
+    rich_dir.mkdir(parents=True, exist_ok=True)
+    downloaded: list[Path] = []
+    for group in RICH_SEED_SOURCES.values():
+        for filename, url in group:
+            target = rich_dir / filename
+            if target.exists():
+                downloaded.append(target)
+                continue
+            try:
+                urllib.request.urlretrieve(url, target)
+                downloaded.append(target)
+            except Exception:
+                continue
+    return downloaded
+
+
 def sample_payload(kind: str, idx: int) -> tuple[str, bytes]:
     rng = random.Random(1337 + idx * 19 + len(kind) * 41)
     n = idx + 1
@@ -260,6 +313,10 @@ def sample_payload(kind: str, idx: int) -> tuple[str, bytes]:
         ]
         text = " ".join(rng.choice(words) for _ in range(1024))
         return f"text_{n}.txt", text.encode()
+
+    if kind == "pdf":
+        payload = bytes(rng.getrandbits(8) for _ in range(4096))
+        return f"doc_{n}.pdf", b"%PDF-1.7\n" + payload
 
     if kind == "code":
         code = f'''def function_{n}(value):
@@ -531,7 +588,7 @@ test:
     raise ValueError(kind)
 
 
-def collect_seed_payloads(extra_roots: list[Path]) -> list[bytes]:
+def collect_seed_payloads(extra_roots: list[Path], rich_files: list[Path] | None = None) -> list[bytes]:
     payloads: list[bytes] = []
     for root in extra_roots:
         for path in seed_files(root):
@@ -539,10 +596,15 @@ def collect_seed_payloads(extra_roots: list[Path]) -> list[bytes]:
                 payloads.append(path.read_bytes())
             except Exception:
                 continue
+    for file_path in rich_files or []:
+        try:
+            payloads.append(file_path.read_bytes())
+        except Exception:
+            continue
     return payloads
 
 
-def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuild: bool, extra_roots: list[Path]) -> Path:
+def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuild: bool, extra_roots: list[Path], rich_files: list[Path] | None = None) -> Path:
     shard_dir = data_dir / "train_shards"
     if rebuild and shard_dir.exists():
         shutil.rmtree(shard_dir)
@@ -553,7 +615,7 @@ def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuil
     settings = PROFILE_SETTINGS[profile]
     shard_dir.mkdir(parents=True, exist_ok=True)
     target_bytes = max(1, shard_size_mb) * 1024 * 1024
-    seed_payloads = collect_seed_payloads(extra_roots)
+    seed_payloads = collect_seed_payloads(extra_roots, rich_files=rich_files)
     if not seed_payloads:
         seed_payloads = [b"middleout lattice\n" * 256]
 
@@ -562,6 +624,7 @@ def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuil
         "shards": settings["shards"],
         "shard_size_mb": shard_size_mb,
         "extra_roots": [str(p) for p in extra_roots],
+        "rich_files": [str(p) for p in (rich_files or [])],
         "seed_files": len(seed_payloads),
         "kinds": settings["kinds"],
     }
@@ -628,12 +691,15 @@ def maybe_prepare_data(args: argparse.Namespace, rank: int, world_size: int) -> 
     exists = any(shard_dir.glob("shard_*.bin"))
     if args.skip_prepare and not exists:
         raise RuntimeError("--skip-prepare was set but no shards exist")
+    rich_files: list[Path] = []
     if world_size > 1:
         if main_rank(rank) and (args.rebuild_data or not exists) and not args.skip_prepare:
             extra_roots = [ROOT]
             if args.extra_data_dir:
                 extra_roots.append(args.extra_data_dir)
-            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data, extra_roots)
+            if args.download_rich_sources:
+                rich_files = download_rich_sources(args.data_dir)
+            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data, extra_roots, rich_files=rich_files)
         if dist.is_initialized():
             dist.barrier()
     else:
@@ -641,7 +707,9 @@ def maybe_prepare_data(args: argparse.Namespace, rank: int, world_size: int) -> 
             extra_roots = [ROOT]
             if args.extra_data_dir:
                 extra_roots.append(args.extra_data_dir)
-            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data, extra_roots)
+            if args.download_rich_sources:
+                rich_files = download_rich_sources(args.data_dir)
+            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data, extra_roots, rich_files=rich_files)
     return shard_dir
 
 
