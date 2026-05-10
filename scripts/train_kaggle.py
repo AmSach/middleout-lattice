@@ -13,7 +13,6 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 import time
 from collections import deque
 from datetime import datetime
@@ -31,16 +30,15 @@ sys.path.insert(0, str(ROOT))
 
 from middleout_lattice.neural import ByteTransformer, ModelConfig, load_model, save_model
 
-
 PROFILE_SETTINGS = {
     "fast": {
         "shards": 4,
-        "weights": [8, 6, 3, 2, 2, 1],
-        "kinds": ["text", "code", "json", "csv", "log", "bin"],
+        "weights": [8, 6, 3, 2, 2, 1, 2, 2, 2, 1, 1],
+        "kinds": ["text", "code", "json", "csv", "log", "bin", "pdf", "xlsx", "png", "mp4", "webm"],
     },
     "balanced": {
         "shards": 8,
-        "weights": [8, 7, 4, 4, 3, 3, 3, 3, 4, 3, 3, 3, 3, 3, 3, 1],
+        "weights": [8, 7, 4, 4, 3, 3, 3, 3, 4, 3, 3, 3, 3, 3, 3, 1, 2, 2, 2, 1, 1],
         "kinds": [
             "text",
             "code",
@@ -58,11 +56,16 @@ PROFILE_SETTINGS = {
             "log",
             "sql",
             "bin",
+            "pdf",
+            "xlsx",
+            "png",
+            "mp4",
+            "webm",
         ],
     },
     "full": {
         "shards": 12,
-        "weights": [10, 9, 5, 5, 4, 4, 4, 4, 5, 4, 4, 4, 4, 4, 4, 2, 2, 2, 1, 1, 3],
+        "weights": [10, 9, 5, 5, 4, 4, 4, 4, 5, 4, 4, 4, 4, 4, 4, 2, 2, 2, 1, 1, 3, 3, 3, 3, 2, 2],
         "kinds": [
             "text",
             "code",
@@ -85,37 +88,79 @@ PROFILE_SETTINGS = {
             "docker",
             "make",
             "unicode",
+            "pdf",
+            "xlsx",
+            "png",
+            "mp4",
+            "webm",
         ],
     },
 }
 
+DEFAULT_SEED_ROOTS = [Path("/kaggle/input"), Path("/kaggle/working"), ROOT]
+SUPPORTED_SEED_EXTS = {
+    ".py",
+    ".md",
+    ".json",
+    ".yml",
+    ".yaml",
+    ".toml",
+    ".ini",
+    ".html",
+    ".css",
+    ".js",
+    ".ts",
+    ".sql",
+    ".sh",
+    ".rst",
+    ".txt",
+    ".csv",
+    ".xml",
+    ".pdf",
+    ".xlsx",
+    ".xls",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".mp4",
+    ".webm",
+    ".mov",
+    ".avi",
+    ".mkv",
+    ".wav",
+    ".flac",
+    ".docx",
+    ".pptx",
+}
+
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Kaggle all-in-one trainer for MiddleOut Lattice")
-    p.add_argument("--data-dir", type=Path, default=Path("/kaggle/working/middleout-runs/data"))
-    p.add_argument("--output-dir", type=Path, default=Path("/kaggle/working/middleout-runs/output"))
-    p.add_argument("--release-dir", type=Path, default=Path("/kaggle/working/middleout-runs/release"))
-    p.add_argument("--model-config", choices=["tiny", "small", "medium", "large"], default="medium")
-    p.add_argument("--data-profile", choices=list(PROFILE_SETTINGS.keys()), default="full")
-    p.add_argument("--seq-len", type=int, default=512)
-    p.add_argument("--batch-size", type=int, default=2)
-    p.add_argument("--grad-accum-steps", type=int, default=8)
-    p.add_argument("--lr", type=float, default=3e-4)
-    p.add_argument("--epochs", type=int, default=1)
-    p.add_argument("--max-steps", type=int, default=12000)
-    p.add_argument("--save-every", type=int, default=500)
-    p.add_argument("--best-window", type=int, default=200)
-    p.add_argument("--best-min-steps", type=int, default=200)
-    p.add_argument("--num-workers", type=int, default=2)
-    p.add_argument("--shard-size-mb", type=int, default=16)
-    p.add_argument("--sample-stride", type=int, default=0)
-    p.add_argument("--rebuild-data", action="store_true")
-    p.add_argument("--skip-prepare", action="store_true")
-    p.add_argument("--auto-launch-ddp", action="store_true", default=True)
-    p.add_argument("--no-auto-launch-ddp", action="store_false", dest="auto_launch_ddp")
-    p.add_argument("--compile", action="store_true", default=False)
-    p.add_argument("--no-compile", action="store_false", dest="compile")
-    return p.parse_args()
+    parser = argparse.ArgumentParser(description="Neural-only Kaggle trainer for MiddleOut Lattice")
+    parser.add_argument("--data-dir", type=Path, default=Path("/kaggle/working/middleout-runs/data"))
+    parser.add_argument("--output-dir", type=Path, default=Path("/kaggle/working/middleout-runs/output"))
+    parser.add_argument("--release-dir", type=Path, default=Path("/kaggle/working/middleout-runs/release"))
+    parser.add_argument("--seed-root", action="append", type=Path, default=[], help="Extra root to scan for seed files; can be passed multiple times.")
+    parser.add_argument("--model-config", choices=["tiny", "small", "medium", "large"], default="medium")
+    parser.add_argument("--data-profile", choices=list(PROFILE_SETTINGS.keys()), default="full")
+    parser.add_argument("--seq-len", type=int, default=512)
+    parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument("--grad-accum-steps", type=int, default=8)
+    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--epochs", type=int, default=1)
+    parser.add_argument("--max-steps", type=int, default=12000)
+    parser.add_argument("--save-every", type=int, default=500)
+    parser.add_argument("--best-window", type=int, default=200)
+    parser.add_argument("--best-min-steps", type=int, default=200)
+    parser.add_argument("--num-workers", type=int, default=2)
+    parser.add_argument("--shard-size-mb", type=int, default=16)
+    parser.add_argument("--sample-stride", type=int, default=0)
+    parser.add_argument("--rebuild-data", action="store_true")
+    parser.add_argument("--skip-prepare", action="store_true")
+    parser.add_argument("--auto-launch-ddp", action="store_true", default=True)
+    parser.add_argument("--no-auto-launch-ddp", action="store_false", dest="auto_launch_ddp")
+    parser.add_argument("--compile", action="store_true", default=False)
+    parser.add_argument("--no-compile", action="store_false", dest="compile")
+    return parser.parse_args()
 
 
 def is_distributed_env() -> bool:
@@ -123,9 +168,7 @@ def is_distributed_env() -> bool:
 
 
 def maybe_auto_launch(args: argparse.Namespace) -> None:
-    if not args.auto_launch_ddp:
-        return
-    if is_distributed_env():
+    if not args.auto_launch_ddp or is_distributed_env():
         return
     gpu_count = torch.cuda.device_count() if torch.cuda.is_available() else 0
     if gpu_count < 2:
@@ -147,14 +190,18 @@ def maybe_auto_launch(args: argparse.Namespace) -> None:
 def _args_to_cli(args: argparse.Namespace) -> list[str]:
     cli: list[str] = []
     for key, value in vars(args).items():
-        if key in {"auto_launch_ddp"}:
+        if key == "auto_launch_ddp":
             continue
         flag = f"--{key.replace('_', '-')}"
         if isinstance(value, bool):
             if value:
                 cli.append(flag)
         elif value is not None:
-            cli.extend([flag, str(value)])
+            if isinstance(value, list):
+                for item in value:
+                    cli.extend([flag, str(item)])
+            else:
+                cli.extend([flag, str(value)])
     return cli
 
 
@@ -206,9 +253,36 @@ def make_model(model_config: str, seq_len: int) -> ByteTransformer:
         "tiny": ModelConfig.tiny(),
         "small": ModelConfig.small(),
         "medium": ModelConfig.medium(),
+        "large": ModelConfig.large(),
     }[model_config]
     cfg.context_len = seq_len
+    cfg.checkpoint_layers = True
     return ByteTransformer(cfg)
+
+
+def seed_files(root: Path) -> list[Path]:
+    if not root.exists():
+        return []
+    files: list[Path] = []
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        if "/.git/" in str(path) or "/Trash/" in str(path) or "/__pycache__/" in str(path):
+            continue
+        if path.suffix.lower() in SUPPORTED_SEED_EXTS:
+            files.append(path)
+    return sorted(files)[:256]
+
+
+def collect_seed_payloads(roots: list[Path]) -> list[bytes]:
+    payloads: list[bytes] = []
+    for root in roots:
+        for path in seed_files(root):
+            try:
+                payloads.append(path.read_bytes())
+            except Exception:
+                continue
+    return payloads
 
 
 def sample_payload(kind: str, idx: int) -> tuple[str, bytes]:
@@ -246,6 +320,42 @@ def sample_payload(kind: str, idx: int) -> tuple[str, bytes]:
         ]
         text = " ".join(rng.choice(words) for _ in range(1024))
         return f"text_{n}.txt", text.encode()
+
+    if kind == "pdf":
+        body = [
+            b"%PDF-1.7\n",
+            f"{n} 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n".encode(),
+            f"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n".encode(),
+            f"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\n".encode(),
+            b"stream\n",
+            bytes(rng.getrandbits(8) for _ in range(1024)),
+            b"\nendstream\nendobj\ntrailer << /Root 1 0 R >>\nstartxref\n123\n%%EOF\n",
+        ]
+        return f"doc_{n}.pdf", b"".join(body)
+
+    if kind == "xlsx":
+        xml = f"""<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<worksheet><sheetData><row r=\"1\"><c t=\"str\"><v>item_{n}</v></c></row></sheetData></worksheet>\n"""
+        payload = b"PK\x03\x04" + xml.encode() + b"[Content_Types].xmlxl/workbook.xmlxl/worksheets/sheet1.xml"
+        return f"sheet_{n}.xlsx", payload
+
+    if kind == "png":
+        payload = bytearray(b"\x89PNG\r\n\x1a\n")
+        payload.extend(b"IHDR")
+        payload.extend((rng.randint(64, 512)).to_bytes(4, "big"))
+        payload.extend((rng.randint(64, 512)).to_bytes(4, "big"))
+        payload.extend(b"\x08\x06\x00\x00\x00")
+        payload.extend(b"IDAT")
+        payload.extend(bytes(rng.getrandbits(8) for _ in range(2048)))
+        payload.extend(b"IEND")
+        return f"image_{n}.png", bytes(payload)
+
+    if kind == "mp4":
+        payload = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + bytes(rng.getrandbits(8) for _ in range(4096))
+        return f"video_{n}.mp4", payload
+
+    if kind == "webm":
+        payload = b"\x1A\x45\xDF\xA3" + bytes(rng.getrandbits(8) for _ in range(4096))
+        return f"video_{n}.webm", payload
 
     if kind == "code":
         code = f'''def function_{n}(value):
@@ -293,136 +403,41 @@ class Node{n}:
 
     if kind == "xml":
         values = "\n".join(f"      <value>{rng.randint(0, 100)}</value>" for _ in range(48))
-        xml = f"""<root>
-  <item id=\"{n}\">
-    <name>item_{n}</name>
-    <values>
-{values}
-    </values>
-  </item>
-</root>
-"""
+        xml = f"""<root>\n  <item id=\"{n}\">\n    <name>item_{n}</name>\n    <values>\n{values}\n    </values>\n  </item>\n</root>\n"""
         return f"data_{n}.xml", xml.encode()
 
     if kind == "yaml":
         values = "\n".join(f"      - val{j}: {rng.randint(0, 100)}" for j in range(24))
-        yaml = f"""version: "1.0"
-config:
-  id: {n}
-  name: item_{n}
-  settings:
-    enabled: {rng.choice(['true', 'false'])}
-    count: {rng.randint(1, 100)}
-    values:
-{values}
-"""
+        yaml = f"""version: \"1.0\"\nconfig:\n  id: {n}\n  name: item_{n}\n  settings:\n    enabled: {rng.choice(['true', 'false'])}\n    count: {rng.randint(1, 100)}\n    values:\n{values}\n"""
         return f"config_{n}.yaml", yaml.encode()
 
     if kind == "toml":
-        toml = f"""[database]
-server = "192.168.{rng.randint(1,255)}.{rng.randint(1,255)}"
-port = {rng.randint(1024, 65535)}
-name = "db_{n}"
-
-[cache]
-enabled = {rng.choice(['true', 'false'])}
-ttl = {rng.randint(60, 3600)}
-
-[[items]]
-id = {n}
-name = "item_{n}"
-"""
+        toml = f"""[database]\nserver = \"192.168.{rng.randint(1,255)}.{rng.randint(1,255)}\"\nport = {rng.randint(1024, 65535)}\nname = \"db_{n}\"\n\n[cache]\nenabled = {rng.choice(['true', 'false'])}\nttl = {rng.randint(60, 3600)}\n\n[[items]]\nid = {n}\nname = \"item_{n}\"\n"""
         return f"config_{n}.toml", toml.encode()
 
     if kind == "ini":
-        ini = f"""[section_{n}]
-key1 = value_{n}
-key2 = {rng.randint(1, 100)}
-key3 = {rng.choice(['true', 'false'])}
-
-[database]
-host = localhost
-port = {rng.randint(1024, 65535)}
-"""
+        ini = f"""[section_{n}]\nkey1 = value_{n}\nkey2 = {rng.randint(1, 100)}\nkey3 = {rng.choice(['true', 'false'])}\n\n[database]\nhost = localhost\nport = {rng.randint(1024, 65535)}\n"""
         return f"config_{n}.ini", ini.encode()
 
     if kind == "html":
         items = "\n".join(f"            <li>Item {j}</li>" for j in range(40))
-        html = f"""<!DOCTYPE html>
-<html>
-<head>
-    <title>Page {n}</title>
-</head>
-<body>
-    <h1>Item {n}</h1>
-    <div class=\"container\">
-        <p>Content for item {n}</p>
-        <ul>
-{items}
-        </ul>
-    </div>
-</body>
-</html>
-"""
+        html = f"""<!DOCTYPE html>\n<html>\n<head>\n    <title>Page {n}</title>\n</head>\n<body>\n    <h1>Item {n}</h1>\n    <div class=\"container\">\n        <p>Content for item {n}</p>\n        <ul>\n{items}\n        </ul>\n    </div>\n</body>\n</html>\n"""
         return f"page_{n}.html", html.encode()
 
     if kind == "css":
-        css = f""".container-{n} {{
-    width: {rng.randint(100, 1000)}px;
-    height: {rng.randint(100, 800)}px;
-    background-color: #{rng.randint(0, 255):02x}{rng.randint(0, 255):02x}{rng.randint(0, 255):02x};
-    margin: {rng.randint(0, 50)}px;
-    padding: {rng.randint(0, 20)}px;
-}}
-
-.item-{n} {{
-    display: flex;
-    flex-direction: {rng.choice(['row', 'column'])};
-    justify-content: {rng.choice(['center', 'flex-start', 'flex-end'])};
-}}
-"""
+        css = f""".container-{n} {{\n    width: {rng.randint(100, 1000)}px;\n    height: {rng.randint(100, 800)}px;\n    background-color: #{rng.randint(0, 255):02x}{rng.randint(0, 255):02x}{rng.randint(0, 255):02x};\n    margin: {rng.randint(0, 50)}px;\n    padding: {rng.randint(0, 20)}px;\n}}\n\n.item-{n} {{\n    display: flex;\n    flex-direction: {rng.choice(['row', 'column'])};\n    justify-content: {rng.choice(['center', 'flex-start', 'flex-end'])};\n}}\n"""
         return f"style_{n}.css", css.encode()
 
     if kind == "js":
-        js = f"""export function reduce{n}(values) {{
-  let total = 0;
-  for (const value of values) {{
-    total += value * {rng.randint(1, 5)};
-  }}
-  return total;
-}}
-"""
+        js = f"""export function reduce{n}(values) {{\n  let total = 0;\n  for (const value of values) {{\n    total += value * {rng.randint(1, 5)};\n  }}\n  return total;\n}}\n"""
         return f"script_{n}.js", js.encode()
 
     if kind == "ts":
-        ts = f"""export type Item{n} = {{
-  id: number;
-  name: string;
-  score: number;
-}};
-
-export function makeItem{n}(id: number): Item{n} {{
-  return {{ id, name: `item-${{id}}`, score: id * {rng.randint(2, 9)} }};
-}}
-"""
+        ts = f"""export type Item{n} = {{\n  id: number;\n  name: string;\n  score: number;\n}};\n\nexport function makeItem{n}(id: number): Item{n} {{\n  return {{ id, name: `item-${{id}}`, score: id * {rng.randint(2, 9)} }};\n}}\n"""
         return f"script_{n}.ts", ts.encode()
 
     if kind == "md":
-        md = f"""# Document {n}
-
-- item one
-- item two
-- item three
-- item four
-- item five
-
-This markdown sample trains structure, punctuation, and repetition.
-
-| col A | col B | col C |
-| --- | --- | --- |
-| one | two | three |
-| four | five | six |
-"""
+        md = f"""# Document {n}\n\n- item one\n- item two\n- item three\n- item four\n- item five\n\nThis markdown sample trains structure, punctuation, and repetition.\n\n| col A | col B | col C |\n| --- | --- | --- |\n| one | two | three |\n| four | five | six |\n"""
         return f"doc_{n}.md", md.encode()
 
     if kind == "log":
@@ -436,17 +451,7 @@ This markdown sample trains structure, punctuation, and repetition.
 
     if kind == "sql":
         inserts = ",\n".join(f"({j}, 'user_{j}', {rng.randint(0, 1000)})" for j in range(48))
-        sql = f"""CREATE TABLE users_{n} (
-    id INTEGER PRIMARY KEY,
-    name TEXT,
-    score INTEGER
-);
-
-INSERT INTO users_{n} (id, name, score) VALUES
-{inserts};
-
-SELECT * FROM users_{n} WHERE score > {rng.randint(10, 100)};
-"""
+        sql = f"""CREATE TABLE users_{n} (\n    id INTEGER PRIMARY KEY,\n    name TEXT,\n    score INTEGER\n);\n\nINSERT INTO users_{n} (id, name, score) VALUES\n{inserts};\n\nSELECT * FROM users_{n} WHERE score > {rng.randint(10, 100)};\n"""
         return f"query_{n}.sql", sql.encode()
 
     if kind == "bin":
@@ -456,50 +461,19 @@ SELECT * FROM users_{n} WHERE score > {rng.randint(10, 100)};
         return f"blob_{n}.bin", prefix + middle + suffix
 
     if kind == "rst":
-        rst = f"""Document {n}
-===========
-
-* item 1
-* item 2
-* item 3
-
-.. note::
-   Synthetic reStructuredText for compression training.
-"""
+        rst = f"""Document {n}\n===========\n\n* item 1\n* item 2\n* item 3\n\n.. note::\n   Synthetic reStructuredText for compression training.\n"""
         return f"doc_{n}.rst", rst.encode()
 
     if kind == "sh":
-        sh = f"""#!/usr/bin/env bash
-set -euo pipefail
-value={n}
-for i in $(seq 1 64); do
-  if (( i % 2 == 0 )); then
-    echo "$value:$i:even"
-  else
-    echo "$value:$i:odd"
-  fi
-done
-"""
+        sh = f"""#!/usr/bin/env bash\nset -euo pipefail\nvalue={n}\nfor i in $(seq 1 64); do\n  if (( i % 2 == 0 )); then\n    echo \"$value:$i:even\"\n  else\n    echo \"$value:$i:odd\"\n  fi\ndone\n"""
         return f"script_{n}.sh", sh.encode()
 
     if kind == "docker":
-        docker = f"""FROM python:3.12-slim
-WORKDIR /app
-COPY . /app
-RUN pip install --no-cache-dir -r requirements.txt
-CMD [\"python\", \"app.py\"]
-"""
+        docker = f"""FROM python:3.12-slim\nWORKDIR /app\nCOPY . /app\nRUN pip install --no-cache-dir -r requirements.txt\nCMD [\"python\", \"app.py\"]\n"""
         return f"Dockerfile_{n}", docker.encode()
 
     if kind == "make":
-        make = f"""all: build test
-
-build:
-	@echo building {n}
-
-test:
-	@echo testing {n}
-"""
+        make = f"""all: build test\n\nbuild:\n\t@echo building {n}\n\ntest:\n\t@echo testing {n}\n"""
         return f"Makefile_{n}", make.encode()
 
     if kind == "unicode":
@@ -517,24 +491,26 @@ test:
     raise ValueError(kind)
 
 
-def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuild: bool) -> Path:
+def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuild: bool, seed_roots: list[Path]) -> Path:
     shard_dir = data_dir / "train_shards"
     if rebuild and shard_dir.exists():
         shutil.rmtree(shard_dir)
-    existing = sorted(shard_dir.glob("shard_*.bin"))
-    if existing:
+    if any(shard_dir.glob("shard_*.bin")):
         return shard_dir
 
     settings = PROFILE_SETTINGS[profile]
     shard_dir.mkdir(parents=True, exist_ok=True)
     target_bytes = max(1, shard_size_mb) * 1024 * 1024
-    seed_payloads = [b"middleout lattice\n" * 256]
+    seed_payloads = collect_seed_payloads(seed_roots)
+    if not seed_payloads:
+        seed_payloads = [b"middleout lattice\n" * 256]
 
     manifest = {
         "profile": profile,
         "shards": settings["shards"],
         "shard_size_mb": shard_size_mb,
         "seed_files": len(seed_payloads),
+        "seed_roots": [str(p) for p in seed_roots],
         "kinds": settings["kinds"],
     }
     (shard_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
@@ -559,6 +535,7 @@ def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuil
 
     return shard_dir
 
+
 class ShardByteDataset(IterableDataset):
     def __init__(self, shard_dir: Path, seq_len: int, sample_stride: int = 0, shuffle: bool = True):
         self.shard_paths = sorted(shard_dir.glob("shard_*.bin"))
@@ -570,28 +547,33 @@ class ShardByteDataset(IterableDataset):
 
     def __iter__(self) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
         paths = list(self.shard_paths)
-        if dist.is_initialized():
-            rank = dist.get_rank()
-            world_size = dist.get_world_size()
-            paths = paths[rank::world_size]
         worker = get_worker_info()
         if worker is not None:
             paths = paths[worker.id::worker.num_workers]
-        if self.shuffle:
-            random.shuffle(paths)
+        while True:
+            if dist.is_initialized():
+                rank = dist.get_rank()
+                world_size = dist.get_world_size()
+                ranked = paths[rank::world_size] or paths
+            else:
+                ranked = paths
+            if self.shuffle:
+                random.shuffle(ranked)
 
-        buffer = bytearray()
-        for path in paths:
-            try:
-                buffer.extend(path.read_bytes())
-            except Exception:
-                continue
-            while len(buffer) >= self.seq_len + 1:
-                chunk = buffer[: self.seq_len + 1]
-                del buffer[: self.sample_stride]
-                x = torch.tensor(chunk[:-1], dtype=torch.long)
-                y = torch.tensor(chunk[1:], dtype=torch.long)
-                yield x, y
+            for path in ranked:
+                try:
+                    buffer = bytearray(path.read_bytes())
+                except Exception:
+                    continue
+                cursor = 0
+                while cursor + self.seq_len + 1 <= len(buffer):
+                    chunk = buffer[cursor : cursor + self.seq_len + 1]
+                    cursor += self.sample_stride
+                    if cursor <= 0:
+                        cursor = self.seq_len // 2 or 1
+                    x = torch.tensor(chunk[:-1], dtype=torch.long)
+                    y = torch.tensor(chunk[1:], dtype=torch.long)
+                    yield x, y
 
 
 def maybe_prepare_data(args: argparse.Namespace, rank: int, world_size: int) -> Path:
@@ -599,20 +581,22 @@ def maybe_prepare_data(args: argparse.Namespace, rank: int, world_size: int) -> 
     exists = any(shard_dir.glob("shard_*.bin"))
     if args.skip_prepare and not exists:
         raise RuntimeError("--skip-prepare was set but no shards exist")
+
+    seed_roots = [ROOT, *args.seed_root]
     if world_size > 1:
         if main_rank(rank) and (args.rebuild_data or not exists) and not args.skip_prepare:
-            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data)
+            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data, seed_roots)
         if dist.is_initialized():
             dist.barrier()
     else:
         if (args.rebuild_data or not exists) and not args.skip_prepare:
-            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data)
+            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data, seed_roots)
     return shard_dir
 
 
 def train_loop(args: argparse.Namespace) -> Path:
     rank, world_size, local_rank, distributed = init_distributed()
-    mm = main_rank(rank)
+    main = main_rank(rank)
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     args.release_dir.mkdir(parents=True, exist_ok=True)
@@ -629,7 +613,7 @@ def train_loop(args: argparse.Namespace) -> Path:
 
     shard_dir = maybe_prepare_data(args, rank, world_size)
 
-    if mm:
+    if main:
         print(f"DDP world_size={world_size} local_rank={local_rank} amp={amp}")
         print(f"Data: {shard_dir}")
 
@@ -641,7 +625,7 @@ def train_loop(args: argparse.Namespace) -> Path:
         try:
             model = torch.compile(model)  # type: ignore[assignment]
         except Exception as exc:
-            if mm:
+            if main:
                 print(f"compile skipped: {exc}")
 
     if world_size > 1:
@@ -649,7 +633,7 @@ def train_loop(args: argparse.Namespace) -> Path:
         model = DDP(model, find_unused_parameters=False, **ddp_kwargs)
 
     local_batch = max(1, args.batch_size)
-    if mm:
+    if main:
         print(f"batch_size_per_gpu={local_batch} grad_accum={args.grad_accum_steps} seq_len={args.seq_len}")
 
     dataset = ShardByteDataset(shard_dir, seq_len=args.seq_len, sample_stride=args.sample_stride, shuffle=True)
@@ -711,16 +695,16 @@ def train_loop(args: argparse.Namespace) -> Path:
                 rolling_loss = sum(history) / len(history)
                 ppl = math.exp(min(rolling_loss, 10))
 
-                if mm:
+                if main:
                     print(f"epoch={epoch} step={step} loss={avg_loss:.4f} roll={rolling_loss:.4f} ppl={ppl:.2f} lr={optimizer.param_groups[0]['lr']:.2e}")
 
                 if rolling_loss < best_loss and step >= args.best_min_steps:
                     best_loss = rolling_loss
                     save_model(unwrap(model), str(best_model))
-                    if mm:
-                        print(f"saved best_model.pt")
+                    if main:
+                        print("saved best_model.pt")
 
-                if step % args.save_every == 0 and mm:
+                if step % args.save_every == 0 and main:
                     ckpt = args.output_dir / f"checkpoint_step_{step}.pt"
                     save_model(unwrap(model), str(ckpt))
                     print(f"saved {ckpt}")
@@ -730,7 +714,7 @@ def train_loop(args: argparse.Namespace) -> Path:
 
             seen += 1
 
-        if mm:
+        if main:
             epoch_ckpt = args.output_dir / f"checkpoint_epoch_{epoch}.pt"
             save_model(unwrap(model), str(epoch_ckpt))
             print(f"saved {epoch_ckpt}")
@@ -738,7 +722,7 @@ def train_loop(args: argparse.Namespace) -> Path:
         if step >= args.max_steps:
             break
 
-    if mm:
+    if main:
         save_model(unwrap(model), str(final_model))
         print(f"done best_loss={best_loss:.4f}")
         print(f"final model: {final_model}")
@@ -865,10 +849,12 @@ def export_release(best_model: Path, args: argparse.Namespace) -> Path:
             "n_layers": model.config.n_layers,
             "n_heads": model.config.n_heads,
             "ff_dim": model.config.ff_dim,
+            "checkpoint_layers": getattr(model.config, "checkpoint_layers", False),
         },
         "params_count": model.count_params(),
         "training": {
             "neural_only": True,
+            "chunked_parallel": True,
             "model_config": args.model_config,
             "data_profile": args.data_profile,
             "seq_len": args.seq_len,
@@ -877,7 +863,6 @@ def export_release(best_model: Path, args: argparse.Namespace) -> Path:
             "epochs": args.epochs,
             "max_steps": args.max_steps,
             "lr": args.lr,
-            "mode": "neural-only",
         },
     }
 
@@ -885,8 +870,8 @@ def export_release(best_model: Path, args: argparse.Namespace) -> Path:
     sample_code = (ROOT / "scripts" / "train_kaggle.py").read_bytes()
     sample_mixed = sample_text[:8192] + sample_code[:8192]
     samples = {"text": sample_text[:32768], "code": sample_code[:32768], "mixed": sample_mixed[:32768]}
-    benchmark = try_fast_benchmark(model_pt, model_onnx, samples, args.seq_len)
-    metadata["benchmark"] = benchmark
+    metadata["benchmark"] = try_fast_benchmark(model_pt, model_onnx, samples, args.seq_len)
+
     (export_dir / "metadata.json").write_text(json.dumps(metadata, indent=2))
     (export_dir / "README.md").write_text(
         "# MiddleOut Lattice Release\n\n"
@@ -895,6 +880,7 @@ def export_release(best_model: Path, args: argparse.Namespace) -> Path:
         f"- seq_len: {args.seq_len}\n"
         f"- data_profile: {args.data_profile}\n"
         f"- mode: neural-only\n"
+        f"- training: chunked parallel prefix-context codec\n"
     )
 
     archive_path = args.release_dir / f"middleout-release-{datetime.now().strftime('%Y%m%d-%H%M%S')}.tar.gz"

@@ -11,6 +11,7 @@ from typing import Iterator
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 
 @dataclass
@@ -23,6 +24,7 @@ class ModelConfig:
     ff_dim: int = 1536
     dropout: float = 0.1
     bias: bool = True
+    checkpoint_layers: bool = False
     
     @classmethod
     def tiny(cls) -> "ModelConfig":
@@ -193,8 +195,12 @@ class ByteTransformer(nn.Module):
         x = self.embed(idx) + self.pos_embed(pos)
         x = self.dropout(x)
         
+        use_checkpoint = bool(getattr(self.config, "checkpoint_layers", False)) and self.training and torch.is_grad_enabled()
         for layer in self.layers:
-            x = layer(x)
+            if use_checkpoint:
+                x = checkpoint(layer, x, use_reentrant=False)
+            else:
+                x = layer(x)
         
         x = self.norm(x)
         logits = self.head(x)

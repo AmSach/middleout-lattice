@@ -266,8 +266,8 @@ class FastCompressor:
 
     def compress(self, data: bytes) -> bytes:
         """Compress data using batched model predictions."""
-        if compress_with_model_parallel is not None:
-            return compress_with_model_parallel(self.model or self.session, data, context_len=self.context_len, chunk_size=self.chunk_size)
+        if self.backend == "pytorch" and compress_with_model_parallel is not None and self.model is not None:
+            return compress_with_model_parallel(self.model, data, context_len=self.context_len, chunk_size=self.chunk_size)
         self.context_len, self.chunk_size = _auto_tune_settings(len(data), self._config)
         print(f"Auto-tuned: context_len={self.context_len}, chunk_size={self.chunk_size}")
 
@@ -314,8 +314,8 @@ class FastCompressor:
         return b"NEUC2" + header + compressed
 
     def decompress(self, compressed: bytes) -> bytes:
-        if decompress_with_model_parallel is not None:
-            return decompress_with_model_parallel(self.model or self.session, compressed, context_len=self.context_len)
+        if self.backend == "pytorch" and decompress_with_model_parallel is not None and self.model is not None:
+            return decompress_with_model_parallel(self.model, compressed, context_len=self.context_len)
 
         from .neural_codec import decompress_with_model
 
