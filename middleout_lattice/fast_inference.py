@@ -22,6 +22,19 @@ import torch.nn.functional as F
 from range_coder import RangeDecoder, RangeEncoder
 
 try:
+    from .neural_codec import (
+        compress_with_model_parallel,
+        decompress_with_model_parallel,
+        compressed_neural_path,
+        restored_neural_path,
+    )
+except Exception:
+    compress_with_model_parallel = None
+    decompress_with_model_parallel = None
+    compressed_neural_path = None
+    restored_neural_path = None
+
+try:
     import zstandard as zstd
 except ImportError:
     zstd = None
@@ -253,6 +266,8 @@ class FastCompressor:
 
     def compress(self, data: bytes) -> bytes:
         """Compress data using batched model predictions."""
+        if compress_with_model_parallel is not None:
+            return compress_with_model_parallel(self.model or self.session, data, context_len=self.context_len, chunk_size=self.chunk_size)
         self.context_len, self.chunk_size = _auto_tune_settings(len(data), self._config)
         print(f"Auto-tuned: context_len={self.context_len}, chunk_size={self.chunk_size}")
 
@@ -299,6 +314,9 @@ class FastCompressor:
         return b"NEUC2" + header + compressed
 
     def decompress(self, compressed: bytes) -> bytes:
+        if decompress_with_model_parallel is not None:
+            return decompress_with_model_parallel(self.model or self.session, compressed, context_len=self.context_len)
+
         from .neural_codec import decompress_with_model
 
         if self.backend == "pytorch":

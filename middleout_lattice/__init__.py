@@ -18,6 +18,10 @@ try:
     from .neural_codec import (
         compress_with_model,
         decompress_with_model,
+        compress_with_model_parallel,
+        decompress_with_model_parallel,
+        compressed_neural_path,
+        restored_neural_path,
         compress_with_probs_fn,
         decompress_with_probs_fn,
         compress_file,
@@ -27,6 +31,10 @@ try:
 except ImportError:
     compress_with_model = _missing_range_coder
     decompress_with_model = _missing_range_coder
+    compress_with_model_parallel = _missing_range_coder
+    decompress_with_model_parallel = _missing_range_coder
+    compressed_neural_path = _missing_range_coder
+    restored_neural_path = _missing_range_coder
     compress_with_probs_fn = _missing_range_coder
     decompress_with_probs_fn = _missing_range_coder
     compress_file = _missing_range_coder
@@ -71,6 +79,10 @@ __all__ = [
     "count_parameters",
     "compress_with_model",
     "decompress_with_model",
+    "compress_with_model_parallel",
+    "decompress_with_model_parallel",
+    "compressed_neural_path",
+    "restored_neural_path",
     "compress_with_probs_fn",
     "decompress_with_probs_fn",
     "compress_file",

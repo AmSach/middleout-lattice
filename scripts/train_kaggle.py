@@ -95,17 +95,17 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--data-dir", type=Path, default=Path("/kaggle/working/middleout-runs/data"))
     p.add_argument("--output-dir", type=Path, default=Path("/kaggle/working/middleout-runs/output"))
     p.add_argument("--release-dir", type=Path, default=Path("/kaggle/working/middleout-runs/release"))
-    p.add_argument("--model-config", choices=["tiny", "small", "medium"], default="small")
-    p.add_argument("--data-profile", choices=list(PROFILE_SETTINGS.keys()), default="balanced")
-    p.add_argument("--seq-len", type=int, default=256)
-    p.add_argument("--batch-size", type=int, default=4)
-    p.add_argument("--grad-accum-steps", type=int, default=4)
-    p.add_argument("--lr", type=float, default=5e-4)
+    p.add_argument("--model-config", choices=["tiny", "small", "medium", "large"], default="medium")
+    p.add_argument("--data-profile", choices=list(PROFILE_SETTINGS.keys()), default="full")
+    p.add_argument("--seq-len", type=int, default=512)
+    p.add_argument("--batch-size", type=int, default=2)
+    p.add_argument("--grad-accum-steps", type=int, default=8)
+    p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--epochs", type=int, default=1)
-    p.add_argument("--max-steps", type=int, default=5000)
+    p.add_argument("--max-steps", type=int, default=12000)
     p.add_argument("--save-every", type=int, default=500)
-    p.add_argument("--best-window", type=int, default=100)
-    p.add_argument("--best-min-steps", type=int, default=100)
+    p.add_argument("--best-window", type=int, default=200)
+    p.add_argument("--best-min-steps", type=int, default=200)
     p.add_argument("--num-workers", type=int, default=2)
     p.add_argument("--shard-size-mb", type=int, default=16)
     p.add_argument("--sample-stride", type=int, default=0)
@@ -130,6 +130,7 @@ def maybe_auto_launch(args: argparse.Namespace) -> None:
     gpu_count = torch.cuda.device_count() if torch.cuda.is_available() else 0
     if gpu_count < 2:
         return
+    gpu_count = min(gpu_count, 2)
     env = os.environ.copy()
     env["MIDDLEOUT_KAGGLE_LAUNCHED"] = "1"
     cmd = [
@@ -208,21 +209,6 @@ def make_model(model_config: str, seq_len: int) -> ByteTransformer:
     }[model_config]
     cfg.context_len = seq_len
     return ByteTransformer(cfg)
-
-
-def seed_files(root: Path) -> list[Path]:
-    if not root.exists():
-        return []
-    exts = {".py", ".md", ".json", ".yml", ".yaml", ".toml", ".ini", ".html", ".css", ".js", ".ts", ".sql", ".sh", ".rst", ".txt", ".csv", ".xml"}
-    files: list[Path] = []
-    for path in root.rglob("*"):
-        if not path.is_file():
-            continue
-        if "/.git/" in str(path) or "/Trash/" in str(path) or "/__pycache__/" in str(path):
-            continue
-        if path.suffix.lower() in exts:
-            files.append(path)
-    return sorted(files)[:256]
 
 
 def sample_payload(kind: str, idx: int) -> tuple[str, bytes]:
@@ -531,18 +517,7 @@ test:
     raise ValueError(kind)
 
 
-def collect_seed_payloads(extra_roots: list[Path]) -> list[bytes]:
-    payloads: list[bytes] = []
-    for root in extra_roots:
-        for path in seed_files(root):
-            try:
-                payloads.append(path.read_bytes())
-            except Exception:
-                continue
-    return payloads
-
-
-def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuild: bool, extra_roots: list[Path]) -> Path:
+def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuild: bool) -> Path:
     shard_dir = data_dir / "train_shards"
     if rebuild and shard_dir.exists():
         shutil.rmtree(shard_dir)
@@ -553,15 +528,12 @@ def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuil
     settings = PROFILE_SETTINGS[profile]
     shard_dir.mkdir(parents=True, exist_ok=True)
     target_bytes = max(1, shard_size_mb) * 1024 * 1024
-    seed_payloads = collect_seed_payloads(extra_roots)
-    if not seed_payloads:
-        seed_payloads = [b"middleout lattice\n" * 256]
+    seed_payloads = [b"middleout lattice\n" * 256]
 
     manifest = {
         "profile": profile,
         "shards": settings["shards"],
         "shard_size_mb": shard_size_mb,
-        "extra_roots": [str(p) for p in extra_roots],
         "seed_files": len(seed_payloads),
         "kinds": settings["kinds"],
     }
@@ -573,7 +545,7 @@ def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuil
         sample_idx = 0
         while len(buf) < target_bytes:
             kind = rng.choices(settings["kinds"], weights=settings["weights"], k=1)[0]
-            if seed_payloads and rng.random() < 0.45:
+            if seed_payloads and rng.random() < 0.65:
                 payload = rng.choice(seed_payloads)
                 name = f"seed_{sample_idx}.bin"
             else:
@@ -586,7 +558,6 @@ def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuil
         (shard_dir / f"shard_{shard_idx:05d}.bin").write_bytes(bytes(buf))
 
     return shard_dir
-
 
 class ShardByteDataset(IterableDataset):
     def __init__(self, shard_dir: Path, seq_len: int, sample_stride: int = 0, shuffle: bool = True):
@@ -630,18 +601,12 @@ def maybe_prepare_data(args: argparse.Namespace, rank: int, world_size: int) -> 
         raise RuntimeError("--skip-prepare was set but no shards exist")
     if world_size > 1:
         if main_rank(rank) and (args.rebuild_data or not exists) and not args.skip_prepare:
-            extra_roots = [ROOT]
-            if args.extra_data_dir:
-                extra_roots.append(args.extra_data_dir)
-            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data, extra_roots)
+            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data)
         if dist.is_initialized():
             dist.barrier()
     else:
         if (args.rebuild_data or not exists) and not args.skip_prepare:
-            extra_roots = [ROOT]
-            if args.extra_data_dir:
-                extra_roots.append(args.extra_data_dir)
-            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data, extra_roots)
+            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data)
     return shard_dir
 
 
@@ -903,6 +868,7 @@ def export_release(best_model: Path, args: argparse.Namespace) -> Path:
         },
         "params_count": model.count_params(),
         "training": {
+            "neural_only": True,
             "model_config": args.model_config,
             "data_profile": args.data_profile,
             "seq_len": args.seq_len,
