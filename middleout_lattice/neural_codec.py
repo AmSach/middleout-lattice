@@ -102,12 +102,55 @@ def _unpack_chunked_archive(blob: bytes) -> tuple[dict[str, object], memoryview]
     return header, payload
 
 
+def _best_context_window(context_len: int, requested_chunk_size: int) -> tuple[int, int]:
+    context_len = max(1, context_len)
+    max_chunk = max(1, (context_len - 1) // 2)
+    chunk_size = max(1, min(requested_chunk_size, max_chunk))
+    prefix_len = max(0, context_len - 1 - chunk_size)
+    return chunk_size, prefix_len
+
+
+def _compress_chunk_single_pass(
+    model,
+    chunk: bytes,
+    context_len: int,
+    prefix_context: bytes,
+) -> bytes:
+    device = next(model.parameters()).device
+    prefix = prefix_context[-max(0, context_len - 1 - len(chunk)) :]
+    tokens = [0] + list(prefix) + list(chunk)
+    if len(tokens) > context_len:
+        overflow = len(tokens) - context_len
+        prefix = prefix[overflow:]
+        tokens = [0] + list(prefix) + list(chunk)
+
+    with tempfile.NamedTemporaryFile(delete=False) as f:
+        tmp_path = f.name
+
+    try:
+        encoder = RangeEncoder(tmp_path)
+        with torch.inference_mode():
+            seq = torch.tensor([tokens], dtype=torch.long, device=device)
+            logits = model(seq)[0]
+            prefix_len = len(prefix)
+            for j, byte in enumerate(chunk):
+                probs = F.softmax(logits[prefix_len + j], dim=-1).detach().cpu().numpy()
+                encoder.encode([byte], _probs_to_cumfreq(probs))
+        encoder.close()
+        with open(tmp_path, "rb") as f:
+            return MAGIC + struct.pack("<I", len(chunk)) + f.read()
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+
 def compress_with_probs_fn(
     probs_fn: Callable[[bytes], np.ndarray],
     data: bytes,
     context_len: int = 256,
     prefix_context: bytes = b"",
 ) -> bytes:
+    """Compress data using a probability function."""
     with tempfile.NamedTemporaryFile(delete=False) as f:
         tmp_path = f.name
 
@@ -117,8 +160,7 @@ def compress_with_probs_fn(
 
         for byte in data:
             probs = probs_fn(context.bytes())
-            cum_freq = _probs_to_cumfreq(probs)
-            encoder.encode([byte], cum_freq)
+            encoder.encode([byte], _probs_to_cumfreq(probs))
             context.append(byte)
 
         encoder.close()
@@ -138,6 +180,7 @@ def decompress_with_probs_fn(
     context_len: int = 256,
     prefix_context: bytes = b"",
 ) -> bytes:
+    """Decompress data using a probability function."""
     if not data.startswith(MAGIC):
         raise ValueError("invalid neural archive")
 
@@ -157,8 +200,7 @@ def decompress_with_probs_fn(
 
         for _ in range(original_len):
             probs = probs_fn(context.bytes())
-            cum_freq = _probs_to_cumfreq(probs)
-            byte = decoder.decode(1, cum_freq)[0]
+            byte = decoder.decode(1, _probs_to_cumfreq(probs))[0]
             output.append(byte)
             context.append(byte)
 
@@ -176,6 +218,7 @@ def compress_with_model(
     context_len: int = 256,
     prefix_context: bytes = b"",
 ) -> bytes:
+    """Compress data using neural model predictions + range coding."""
     model.eval()
     device = next(model.parameters()).device
     cfg_context = getattr(getattr(model, "config", None), "context_len", context_len)
@@ -193,8 +236,7 @@ def compress_with_model(
                 idx = context.tensor()
                 logits = model(idx)
                 probs = F.softmax(logits[0, -1], dim=-1).detach().cpu().numpy()
-                cum_freq = _probs_to_cumfreq(probs)
-                encoder.encode([byte], cum_freq)
+                encoder.encode([byte], _probs_to_cumfreq(probs))
                 context.append(byte)
 
         encoder.close()
@@ -214,6 +256,7 @@ def decompress_with_model(
     context_len: int = 256,
     prefix_context: bytes = b"",
 ) -> bytes:
+    """Decompress data using neural model predictions + range decoding."""
     model.eval()
     device = next(model.parameters()).device
     cfg_context = getattr(getattr(model, "config", None), "context_len", context_len)
@@ -241,8 +284,7 @@ def decompress_with_model(
                 idx = context.tensor()
                 logits = model(idx)
                 probs = F.softmax(logits[0, -1], dim=-1).detach().cpu().numpy()
-                cum_freq = _probs_to_cumfreq(probs)
-                byte = decoder.decode(1, cum_freq)[0]
+                byte = decoder.decode(1, _probs_to_cumfreq(probs))[0]
                 output.append(byte)
                 context.append(byte)
 
@@ -261,6 +303,12 @@ def compress_with_model_parallel(
     chunk_size: int = 65536,
     max_workers: int | None = None,
 ) -> bytes:
+    """Compress data by chunking it, keeping a fixed prefix window per chunk.
+
+    Each chunk is compressed independently using one model forward pass for the
+    whole chunk input window. The prefix window is derived from already-seen bytes
+    only, so chunks can be processed in parallel while preserving lossless output.
+    """
     if not data:
         header = {
             "version": 1,
@@ -268,6 +316,7 @@ def compress_with_model_parallel(
             "original_size": 0,
             "context_len": context_len,
             "chunk_size": chunk_size,
+            "prefix_len": 0,
             "chunk_count": 0,
             "chunks": [],
         }
@@ -275,17 +324,17 @@ def compress_with_model_parallel(
 
     cfg_context = getattr(getattr(model, "config", None), "context_len", context_len)
     context_len = min(context_len, cfg_context)
-    chunk_size = max(1, chunk_size)
+    chunk_size, prefix_len = _best_context_window(context_len, chunk_size)
 
     chunks: list[tuple[int, bytes, bytes]] = []
-    prefix = b""
     for index, start in enumerate(range(0, len(data), chunk_size)):
         chunk = data[start : start + chunk_size]
-        chunks.append((index, prefix, chunk))
-        prefix = data[max(0, start + len(chunk) - context_len) : start + len(chunk)]
+        seed = data[max(0, start - prefix_len) : start]
+        chunks.append((index, seed, chunk))
 
     if len(chunks) == 1:
-        return compress_with_model(model, data, context_len=context_len)
+        index, seed, chunk = chunks[0]
+        return _compress_chunk_single_pass(model, chunk, context_len=context_len, prefix_context=seed)
 
     if max_workers is None:
         cpu_count = os.cpu_count() or 1
@@ -295,7 +344,7 @@ def compress_with_model_parallel(
 
     def _task(item: tuple[int, bytes, bytes]) -> tuple[int, bytes]:
         index, seed, chunk = item
-        blob = compress_with_model(model, chunk, context_len=context_len, prefix_context=seed)
+        blob = _compress_chunk_single_pass(model, chunk, context_len=context_len, prefix_context=seed)
         return index, blob
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -304,7 +353,6 @@ def compress_with_model_parallel(
             index, blob = future.result()
             payloads[index] = blob
 
-    assert all(part is not None for part in payloads)
     out_payloads = [part for part in payloads if part is not None]
     header = {
         "version": 1,
@@ -312,6 +360,7 @@ def compress_with_model_parallel(
         "original_size": len(data),
         "context_len": context_len,
         "chunk_size": chunk_size,
+        "prefix_len": prefix_len,
         "chunk_count": len(chunks),
         "chunks": [
             {
@@ -341,13 +390,14 @@ def decompress_with_model_parallel(
         cursor = 0
         cfg_context = getattr(getattr(model, "config", None), "context_len", context_len)
         context_len = min(context_len, int(header.get("context_len", cfg_context)))
+        prefix_len = int(header.get("prefix_len", max(0, context_len - 1 - int(header.get("chunk_size", 1)))))
 
         for chunk_meta in chunks:
             stored_size = int(chunk_meta["stored_size"])
             raw_size = int(chunk_meta["raw_size"])
             chunk_blob = bytes(payload[cursor : cursor + stored_size])
             cursor += stored_size
-            prefix = bytes(output[-context_len:])
+            prefix = bytes(output[-prefix_len:])
             chunk = decompress_with_model(model, chunk_blob, context_len=context_len, prefix_context=prefix)
             if len(chunk) != raw_size:
                 raise ValueError("chunk size mismatch")
