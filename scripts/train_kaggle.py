@@ -17,6 +17,7 @@ import tempfile
 import time
 import urllib.request
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Iterator
@@ -36,12 +37,12 @@ from middleout_lattice.neural import ByteTransformer, ModelConfig, load_model, s
 PROFILE_SETTINGS = {
     "fast": {
         "shards": 4,
-        "weights": [8, 6, 3, 2, 2, 1],
+        "weights": [10, 8, 4, 3, 2, 1],
         "kinds": ["text", "code", "json", "csv", "log", "bin"],
     },
     "balanced": {
         "shards": 8,
-        "weights": [8, 7, 4, 4, 3, 3, 3, 3, 4, 3, 3, 3, 3, 3, 3, 1, 1],
+        "weights": [10, 9, 5, 5, 4, 4, 4, 4, 5, 4, 4, 4, 4, 4, 4, 2],
         "kinds": [
             "text",
             "code",
@@ -59,7 +60,33 @@ PROFILE_SETTINGS = {
             "log",
             "sql",
             "bin",
-            "pdf",
+        ],
+    },
+    "neural": {
+        "shards": 16,
+        "weights": [14, 14, 8, 8, 6, 6, 6, 6, 5, 4, 4, 4, 6, 5, 4, 1, 2, 2, 1, 1, 3],
+        "kinds": [
+            "text",
+            "code",
+            "json",
+            "csv",
+            "xml",
+            "yaml",
+            "toml",
+            "ini",
+            "html",
+            "css",
+            "js",
+            "ts",
+            "md",
+            "log",
+            "sql",
+            "bin",
+            "rst",
+            "sh",
+            "docker",
+            "make",
+            "unicode",
         ],
     },
     "full": {
@@ -90,8 +117,7 @@ PROFILE_SETTINGS = {
         ],
     },
 }
-
-RICH_SEED_SOURCES = {
+NEURAL_SEED_SOURCES = {
     "pdf": [
         ("sample-empty.pdf", "https://samplelib.com/pdf/sample-empty.pdf"),
         ("sample1.pdf", "https://samplelib.com/pdf/sample1.pdf"),
@@ -128,21 +154,21 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--output-dir", type=Path, default=Path("/kaggle/working/middleout-runs/output"))
     p.add_argument("--release-dir", type=Path, default=Path("/kaggle/working/middleout-runs/release"))
     p.add_argument("--extra-data-dir", type=Path, default=None)
-    p.add_argument("--download-rich-sources", action="store_true", default=True)
-    p.add_argument("--no-download-rich-sources", action="store_false", dest="download_rich_sources")
-    p.add_argument("--model-config", choices=["tiny", "small", "medium"], default="small")
-    p.add_argument("--data-profile", choices=list(PROFILE_SETTINGS.keys()), default="balanced")
-    p.add_argument("--seq-len", type=int, default=256)
-    p.add_argument("--batch-size", type=int, default=4)
-    p.add_argument("--grad-accum-steps", type=int, default=4)
-    p.add_argument("--lr", type=float, default=5e-4)
-    p.add_argument("--epochs", type=int, default=1)
-    p.add_argument("--max-steps", type=int, default=5000)
-    p.add_argument("--save-every", type=int, default=500)
-    p.add_argument("--best-window", type=int, default=100)
-    p.add_argument("--best-min-steps", type=int, default=100)
+    p.add_argument("--download-neural-sources", action="store_true", default=True)
+    p.add_argument("--no-download-neural-sources", action="store_false", dest="download_neural_sources")
+    p.add_argument("--model-config", choices=["tiny", "small", "medium"], default="medium")
+    p.add_argument("--data-profile", choices=list(PROFILE_SETTINGS.keys()), default="neural")
+    p.add_argument("--seq-len", type=int, default=512)
+    p.add_argument("--batch-size", type=int, default=2)
+    p.add_argument("--grad-accum-steps", type=int, default=8)
+    p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--epochs", type=int, default=2)
+    p.add_argument("--max-steps", type=int, default=10000)
+    p.add_argument("--save-every", type=int, default=1000)
+    p.add_argument("--best-window", type=int, default=200)
+    p.add_argument("--best-min-steps", type=int, default=200)
     p.add_argument("--num-workers", type=int, default=2)
-    p.add_argument("--shard-size-mb", type=int, default=16)
+    p.add_argument("--shard-size-mb", type=int, default=32)
     p.add_argument("--sample-stride", type=int, default=0)
     p.add_argument("--rebuild-data", action="store_true")
     p.add_argument("--skip-prepare", action="store_true")
@@ -260,21 +286,28 @@ def seed_files(root: Path) -> list[Path]:
     return sorted(files)[:256]
 
 
-def download_rich_sources(data_dir: Path) -> list[Path]:
-    rich_dir = data_dir / "rich_sources"
-    rich_dir.mkdir(parents=True, exist_ok=True)
+def download_neural_sources(data_dir: Path) -> list[Path]:
+    neural_dir = data_dir / "neural_sources"
+    neural_dir.mkdir(parents=True, exist_ok=True)
     downloaded: list[Path] = []
-    for group in RICH_SEED_SOURCES.values():
-        for filename, url in group:
-            target = rich_dir / filename
-            if target.exists():
-                downloaded.append(target)
-                continue
-            try:
-                urllib.request.urlretrieve(url, target)
-                downloaded.append(target)
-            except Exception:
-                continue
+
+    def download_one(item: tuple[str, str]) -> Path | None:
+        filename, url = item
+        target = neural_dir / filename
+        if target.exists():
+            return target
+        try:
+            urllib.request.urlretrieve(url, target)
+            return target
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        futures = [executor.submit(download_one, item) for group in NEURAL_SEED_SOURCES.values() for item in group]
+        for future in as_completed(futures):
+            result = future.result()
+            if result is not None:
+                downloaded.append(result)
     return downloaded
 
 
@@ -697,8 +730,8 @@ def maybe_prepare_data(args: argparse.Namespace, rank: int, world_size: int) -> 
             extra_roots = [ROOT]
             if args.extra_data_dir:
                 extra_roots.append(args.extra_data_dir)
-            if args.download_rich_sources:
-                rich_files = download_rich_sources(args.data_dir)
+            if args.download_neural_sources:
+                rich_files = download_neural_sources(args.data_dir)
             build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data, extra_roots, rich_files=rich_files)
         if dist.is_initialized():
             dist.barrier()
@@ -707,8 +740,8 @@ def maybe_prepare_data(args: argparse.Namespace, rank: int, world_size: int) -> 
             extra_roots = [ROOT]
             if args.extra_data_dir:
                 extra_roots.append(args.extra_data_dir)
-            if args.download_rich_sources:
-                rich_files = download_rich_sources(args.data_dir)
+            if args.download_neural_sources:
+                rich_files = download_neural_sources(args.data_dir)
             build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data, extra_roots, rich_files=rich_files)
     return shard_dir
 
