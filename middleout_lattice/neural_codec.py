@@ -16,6 +16,17 @@ import torch.nn.functional as F
 from range_coder import RangeEncoder, RangeDecoder
 
 MAGIC = b"NEUC2"
+NEURAL_EXTENSION = ".neuc"
+
+
+def compressed_neural_path(source: Path) -> Path:
+    return source.with_name(f"{source.name}{NEURAL_EXTENSION}")
+
+
+def restored_neural_path(source: Path) -> Path:
+    if source.name.endswith(NEURAL_EXTENSION):
+        return source.with_name(source.name[: -len(NEURAL_EXTENSION)])
+    return source.with_suffix("")
 
 
 class _RollingContext:
@@ -217,19 +228,30 @@ def decompress_with_model(model, data: bytes, context_len: int = 256) -> bytes:
     return bytes(output)
 
 
-def compress_file(model, source: Path, target: Path) -> Path:
-    """Compress a file using the neural model."""
+def compress_file(model, source: Path, target: Path | None = None) -> Path:
+    """Compress a file using the neural model.
+
+    If target is omitted, the output is written next to the source with the
+    `.neuc` extension (for example, `report.pdf.neuc`).
+    """
     data = source.read_bytes()
     compressed = compress_with_model(model, data)
+    if target is None:
+        target = compressed_neural_path(source)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(compressed)
     return target
 
 
-def decompress_file(model, source: Path, target: Path) -> Path:
-    """Decompress a file using the neural model."""
+def decompress_file(model, source: Path, target: Path | None = None) -> Path:
+    """Decompress a `.neuc` file using the neural model.
+
+    If target is omitted, the `.neuc` suffix is stripped automatically.
+    """
     data = source.read_bytes()
     decompressed = decompress_with_model(model, data)
+    if target is None:
+        target = restored_neural_path(source)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(decompressed)
     return target

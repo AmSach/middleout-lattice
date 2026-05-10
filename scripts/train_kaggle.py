@@ -15,9 +15,7 @@ import sys
 import tarfile
 import tempfile
 import time
-import urllib.request
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Iterator
@@ -37,12 +35,12 @@ from middleout_lattice.neural import ByteTransformer, ModelConfig, load_model, s
 PROFILE_SETTINGS = {
     "fast": {
         "shards": 4,
-        "weights": [10, 8, 4, 3, 2, 1],
+        "weights": [8, 6, 3, 2, 2, 1],
         "kinds": ["text", "code", "json", "csv", "log", "bin"],
     },
     "balanced": {
         "shards": 8,
-        "weights": [10, 9, 5, 5, 4, 4, 4, 4, 5, 4, 4, 4, 4, 4, 4, 2],
+        "weights": [8, 7, 4, 4, 3, 3, 3, 3, 4, 3, 3, 3, 3, 3, 3, 1],
         "kinds": [
             "text",
             "code",
@@ -60,33 +58,6 @@ PROFILE_SETTINGS = {
             "log",
             "sql",
             "bin",
-        ],
-    },
-    "neural": {
-        "shards": 16,
-        "weights": [14, 14, 8, 8, 6, 6, 6, 6, 5, 4, 4, 4, 6, 5, 4, 1, 2, 2, 1, 1, 3],
-        "kinds": [
-            "text",
-            "code",
-            "json",
-            "csv",
-            "xml",
-            "yaml",
-            "toml",
-            "ini",
-            "html",
-            "css",
-            "js",
-            "ts",
-            "md",
-            "log",
-            "sql",
-            "bin",
-            "rst",
-            "sh",
-            "docker",
-            "make",
-            "unicode",
         ],
     },
     "full": {
@@ -117,35 +88,6 @@ PROFILE_SETTINGS = {
         ],
     },
 }
-NEURAL_SEED_SOURCES = {
-    "pdf": [
-        ("sample-empty.pdf", "https://samplelib.com/pdf/sample-empty.pdf"),
-        ("sample1.pdf", "https://samplelib.com/pdf/sample1.pdf"),
-        ("sample5.pdf", "https://samplelib.com/pdf/sample5.pdf"),
-        ("sample-table.pdf", "https://samplelib.com/pdf/sample-table.pdf"),
-        ("sample-form.pdf", "https://samplelib.com/pdf/sample-form.pdf"),
-    ],
-    "excel": [
-        ("sample-empty.xls", "https://samplelib.com/xls/sample-empty.xls"),
-        ("sample-simple-1.xls", "https://samplelib.com/xls/sample-simple-1.xls"),
-        ("sample-simple-2.xls", "https://samplelib.com/xls/sample-simple-2.xls"),
-        ("sample-heavy-1.xls", "https://samplelib.com/xls/sample-heavy-1.xls"),
-        ("sample-1-sheet.xlsx", "https://raw.githubusercontent.com/frictionlessdata/datasets/main/files/excel/sample-1-sheet.xlsx"),
-    ],
-    "images": [
-        ("sample-red-1x1.png", "https://samplelib.com/png/sample-red-1x1.png"),
-        ("sample-alpha-circle-400x300.png", "https://samplelib.com/png/sample-alpha-circle-400x300.png"),
-        ("sample-alpha-gradient-400x300.png", "https://samplelib.com/png/sample-alpha-gradient-400x300.png"),
-        ("sample-blue-100x75.png", "https://samplelib.com/png/sample-blue-100x75.png"),
-        ("sample-green-100x75.png", "https://samplelib.com/png/sample-green-100x75.png"),
-    ],
-    "videos": [
-        ("sample-5s.mp4", "https://samplelib.com/mp4/sample-5s.mp4"),
-        ("sample-10s-360p.mp4", "https://samplelib.com/mp4/sample-10s-360p.mp4"),
-        ("sample-5s.webm", "https://samplelib.com/webm/sample-5s.webm"),
-        ("sample-10s-360p.webm", "https://samplelib.com/webm/sample-10s-360p.webm"),
-    ],
-}
 
 
 def parse_args() -> argparse.Namespace:
@@ -153,22 +95,19 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--data-dir", type=Path, default=Path("/kaggle/working/middleout-runs/data"))
     p.add_argument("--output-dir", type=Path, default=Path("/kaggle/working/middleout-runs/output"))
     p.add_argument("--release-dir", type=Path, default=Path("/kaggle/working/middleout-runs/release"))
-    p.add_argument("--extra-data-dir", type=Path, default=None)
-    p.add_argument("--download-neural-sources", action="store_true", default=True)
-    p.add_argument("--no-download-neural-sources", action="store_false", dest="download_neural_sources")
-    p.add_argument("--model-config", choices=["tiny", "small", "medium"], default="medium")
-    p.add_argument("--data-profile", choices=list(PROFILE_SETTINGS.keys()), default="neural")
-    p.add_argument("--seq-len", type=int, default=512)
-    p.add_argument("--batch-size", type=int, default=2)
-    p.add_argument("--grad-accum-steps", type=int, default=8)
-    p.add_argument("--lr", type=float, default=3e-4)
-    p.add_argument("--epochs", type=int, default=2)
-    p.add_argument("--max-steps", type=int, default=10000)
-    p.add_argument("--save-every", type=int, default=1000)
-    p.add_argument("--best-window", type=int, default=200)
-    p.add_argument("--best-min-steps", type=int, default=200)
+    p.add_argument("--model-config", choices=["tiny", "small", "medium"], default="small")
+    p.add_argument("--data-profile", choices=list(PROFILE_SETTINGS.keys()), default="balanced")
+    p.add_argument("--seq-len", type=int, default=256)
+    p.add_argument("--batch-size", type=int, default=4)
+    p.add_argument("--grad-accum-steps", type=int, default=4)
+    p.add_argument("--lr", type=float, default=5e-4)
+    p.add_argument("--epochs", type=int, default=1)
+    p.add_argument("--max-steps", type=int, default=5000)
+    p.add_argument("--save-every", type=int, default=500)
+    p.add_argument("--best-window", type=int, default=100)
+    p.add_argument("--best-min-steps", type=int, default=100)
     p.add_argument("--num-workers", type=int, default=2)
-    p.add_argument("--shard-size-mb", type=int, default=32)
+    p.add_argument("--shard-size-mb", type=int, default=16)
     p.add_argument("--sample-stride", type=int, default=0)
     p.add_argument("--rebuild-data", action="store_true")
     p.add_argument("--skip-prepare", action="store_true")
@@ -286,31 +225,6 @@ def seed_files(root: Path) -> list[Path]:
     return sorted(files)[:256]
 
 
-def download_neural_sources(data_dir: Path) -> list[Path]:
-    neural_dir = data_dir / "neural_sources"
-    neural_dir.mkdir(parents=True, exist_ok=True)
-    downloaded: list[Path] = []
-
-    def download_one(item: tuple[str, str]) -> Path | None:
-        filename, url = item
-        target = neural_dir / filename
-        if target.exists():
-            return target
-        try:
-            urllib.request.urlretrieve(url, target)
-            return target
-        except Exception:
-            return None
-
-    with ThreadPoolExecutor(max_workers=12) as executor:
-        futures = [executor.submit(download_one, item) for group in NEURAL_SEED_SOURCES.values() for item in group]
-        for future in as_completed(futures):
-            result = future.result()
-            if result is not None:
-                downloaded.append(result)
-    return downloaded
-
-
 def sample_payload(kind: str, idx: int) -> tuple[str, bytes]:
     rng = random.Random(1337 + idx * 19 + len(kind) * 41)
     n = idx + 1
@@ -346,10 +260,6 @@ def sample_payload(kind: str, idx: int) -> tuple[str, bytes]:
         ]
         text = " ".join(rng.choice(words) for _ in range(1024))
         return f"text_{n}.txt", text.encode()
-
-    if kind == "pdf":
-        payload = bytes(rng.getrandbits(8) for _ in range(4096))
-        return f"doc_{n}.pdf", b"%PDF-1.7\n" + payload
 
     if kind == "code":
         code = f'''def function_{n}(value):
@@ -621,7 +531,7 @@ test:
     raise ValueError(kind)
 
 
-def collect_seed_payloads(extra_roots: list[Path], rich_files: list[Path] | None = None) -> list[bytes]:
+def collect_seed_payloads(extra_roots: list[Path]) -> list[bytes]:
     payloads: list[bytes] = []
     for root in extra_roots:
         for path in seed_files(root):
@@ -629,15 +539,10 @@ def collect_seed_payloads(extra_roots: list[Path], rich_files: list[Path] | None
                 payloads.append(path.read_bytes())
             except Exception:
                 continue
-    for file_path in rich_files or []:
-        try:
-            payloads.append(file_path.read_bytes())
-        except Exception:
-            continue
     return payloads
 
 
-def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuild: bool, extra_roots: list[Path], rich_files: list[Path] | None = None) -> Path:
+def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuild: bool, extra_roots: list[Path]) -> Path:
     shard_dir = data_dir / "train_shards"
     if rebuild and shard_dir.exists():
         shutil.rmtree(shard_dir)
@@ -648,7 +553,7 @@ def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuil
     settings = PROFILE_SETTINGS[profile]
     shard_dir.mkdir(parents=True, exist_ok=True)
     target_bytes = max(1, shard_size_mb) * 1024 * 1024
-    seed_payloads = collect_seed_payloads(extra_roots, rich_files=rich_files)
+    seed_payloads = collect_seed_payloads(extra_roots)
     if not seed_payloads:
         seed_payloads = [b"middleout lattice\n" * 256]
 
@@ -657,7 +562,6 @@ def build_corpus_shards(data_dir: Path, profile: str, shard_size_mb: int, rebuil
         "shards": settings["shards"],
         "shard_size_mb": shard_size_mb,
         "extra_roots": [str(p) for p in extra_roots],
-        "rich_files": [str(p) for p in (rich_files or [])],
         "seed_files": len(seed_payloads),
         "kinds": settings["kinds"],
     }
@@ -724,15 +628,12 @@ def maybe_prepare_data(args: argparse.Namespace, rank: int, world_size: int) -> 
     exists = any(shard_dir.glob("shard_*.bin"))
     if args.skip_prepare and not exists:
         raise RuntimeError("--skip-prepare was set but no shards exist")
-    rich_files: list[Path] = []
     if world_size > 1:
         if main_rank(rank) and (args.rebuild_data or not exists) and not args.skip_prepare:
             extra_roots = [ROOT]
             if args.extra_data_dir:
                 extra_roots.append(args.extra_data_dir)
-            if args.download_neural_sources:
-                rich_files = download_neural_sources(args.data_dir)
-            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data, extra_roots, rich_files=rich_files)
+            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data, extra_roots)
         if dist.is_initialized():
             dist.barrier()
     else:
@@ -740,9 +641,7 @@ def maybe_prepare_data(args: argparse.Namespace, rank: int, world_size: int) -> 
             extra_roots = [ROOT]
             if args.extra_data_dir:
                 extra_roots.append(args.extra_data_dir)
-            if args.download_neural_sources:
-                rich_files = download_neural_sources(args.data_dir)
-            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data, extra_roots, rich_files=rich_files)
+            build_corpus_shards(args.data_dir, args.data_profile, args.shard_size_mb, args.rebuild_data, extra_roots)
     return shard_dir
 
 
@@ -1012,6 +911,7 @@ def export_release(best_model: Path, args: argparse.Namespace) -> Path:
             "epochs": args.epochs,
             "max_steps": args.max_steps,
             "lr": args.lr,
+            "mode": "neural-only",
         },
     }
 
@@ -1028,6 +928,7 @@ def export_release(best_model: Path, args: argparse.Namespace) -> Path:
         f"- onnx: `{model_onnx.name}`\n"
         f"- seq_len: {args.seq_len}\n"
         f"- data_profile: {args.data_profile}\n"
+        f"- mode: neural-only\n"
     )
 
     archive_path = args.release_dir / f"middleout-release-{datetime.now().strftime('%Y%m%d-%H%M%S')}.tar.gz"
