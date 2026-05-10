@@ -40,10 +40,8 @@ except ImportError:
     benchmark_all_backends = _missing_fast_inference
 
 from .legacy_model import load_legacy_model
-from .hybrid import HybridCompressor, HybridStore, compress_directory as compress_hybrid_directory, decompress_directory as decompress_hybrid_directory
 
 __all__ = [
-    # Archive
     "ArchiveManifest",
     "BlockMeta",
     "FileRecord",
@@ -51,32 +49,26 @@ __all__ = [
     "decompress_directory",
     "compress_file_bytes",
     "decompress_file_bytes",
-    # Codec
     "CodecResult",
     "compress_bytes",
     "decompress_bytes",
     "compress_path",
     "roundtrip_path",
-    # Corpus
     "CorpusManifest",
     "CorpusStore",
     "compress_corpus",
     "decompress_corpus",
-    # Model store
     "CompressedModelStore",
-    # Mosaic
     "MosaicMeta",
     "mosaic_encode",
     "mosaic_decode",
     "mosaic_candidates",
-    # Neural
     "ByteTransformer",
     "ModelConfig",
     "load_model",
     "save_model",
     "load_legacy_model",
     "count_parameters",
-    # Neural codec
     "compress_with_model",
     "decompress_with_model",
     "compress_with_probs_fn",
@@ -84,7 +76,6 @@ __all__ = [
     "compress_file",
     "decompress_file",
     "benchmark",
-    # Fast inference
     "FastCompressor",
     "benchmark_all_backends",
 ]
