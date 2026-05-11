@@ -141,35 +141,22 @@ def _choose_parallel_settings(
     prefix_len = max(0, context_len - 1 - chunk_size)
     return chunk_size, prefix_len
 
+
+def _best_context_window(context_len: int, requested_chunk_size: int = 65536) -> tuple[int, int]:
+    context_len = max(1, context_len)
+    chunk_size = max(1, min(requested_chunk_size, context_len // 2 if context_len > 2 else 1))
+    chunk_size = min(chunk_size, 1024)
+    prefix_len = max(0, context_len - 1 - chunk_size)
+    return chunk_size, prefix_len
+
 def _compress_chunk_single_pass(
     model,
     chunk: bytes,
     context_len: int,
     prefix_context: bytes,
+    prefix_len: int,
 ) -> bytes:
-    device = next(model.parameters()).device
-    prefix_len = max(0, context_len - 1 - len(chunk))
-    prefix = prefix_context[-prefix_len:]
-    tokens = [0] + list(prefix) + list(chunk)
-
-    with tempfile.NamedTemporaryFile(delete=False) as f:
-        tmp_path = f.name
-
-    try:
-        encoder = RangeEncoder(tmp_path)
-        with torch.inference_mode():
-            seq = torch.tensor([tokens], dtype=torch.long, device=device)
-            logits = model(seq)[0]
-            start_pos = len(prefix)
-            for j, byte in enumerate(chunk):
-                probs = F.softmax(logits[start_pos + j], dim=-1).detach().cpu().numpy()
-                encoder.encode([byte], _probs_to_cumfreq(probs))
-        encoder.close()
-        with open(tmp_path, "rb") as f:
-            return MAGIC + struct.pack("<I", len(chunk)) + f.read()
-    finally:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
+    return compress_with_model(model, chunk, context_len=context_len, prefix_context=prefix_context[-prefix_len:] if prefix_len else b"")
 
 def compress_with_model_parallel(
     model,
@@ -208,7 +195,7 @@ def compress_with_model_parallel(
 
     if len(chunks) == 1:
         index, seed, chunk = chunks[0]
-        return _compress_chunk_single_pass(model, chunk, context_len=context_len, prefix_context=seed)
+        return _compress_chunk_single_pass(model, chunk, context_len=context_len, prefix_context=seed, prefix_len=prefix_len)
 
     device_type = next(model.parameters()).device.type
     if max_workers is None:
@@ -222,7 +209,7 @@ def compress_with_model_parallel(
 
     def _task(item: tuple[int, bytes, bytes]) -> tuple[int, bytes]:
         index, seed, chunk = item
-        blob = _compress_chunk_single_pass(model, chunk, context_len=context_len, prefix_context=seed)
+        blob = _compress_chunk_single_pass(model, chunk, context_len=context_len, prefix_context=seed, prefix_len=prefix_len)
         return index, blob
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -521,7 +508,7 @@ def compress_with_model_parallel(
 
     if len(chunks) == 1:
         index, seed, chunk = chunks[0]
-        return _compress_chunk_single_pass(model, chunk, context_len=context_len, prefix_context=seed)
+        return _compress_chunk_single_pass(model, chunk, context_len=context_len, prefix_context=seed, prefix_len=prefix_len)
 
     if max_workers is None:
         cpu_count = os.cpu_count() or 1
@@ -531,7 +518,7 @@ def compress_with_model_parallel(
 
     def _task(item: tuple[int, bytes, bytes]) -> tuple[int, bytes]:
         index, seed, chunk = item
-        blob = _compress_chunk_single_pass(model, chunk, context_len=context_len, prefix_context=seed)
+        blob = _compress_chunk_single_pass(model, chunk, context_len=context_len, prefix_context=seed, prefix_len=prefix_len)
         return index, blob
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
