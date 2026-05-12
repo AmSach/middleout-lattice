@@ -50,6 +50,11 @@ def load_and_preprocess_data(data_dir, use_bwt=True, vocab_size=4096, context_le
     tokens = tokenizer.encode(data_bytes)
     print(f"Reduced {len(data_bytes)} bytes to {len(tokens)} tokens ({(len(tokens)/len(data_bytes))*100:.1f}%)")
     
+    # Memory safety: Truncate tokens if dataset is too large
+    if len(tokens) > 2000000:
+        print("Dataset is very large! Truncating to 2,000,000 tokens to prevent Out of Memory (OOM) errors.")
+        tokens = tokens[:2000000]
+    
     # Create windows
     print("Step 4: Creating memory-mapped Tensor dataset...")
     x_data, y_data = [], []
