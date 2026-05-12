@@ -102,35 +102,44 @@ class CausalSelfAttention(nn.Module):
         self.proj = nn.Linear(config.embed_dim, config.embed_dim, bias=config.bias)
         self.dropout = nn.Dropout(config.dropout)
     
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, kv_cache: tuple[torch.Tensor, torch.Tensor] | None = None) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
         B, T, C = x.shape
         
         qkv = self.qkv(x).reshape(B, T, 3, self.n_heads, self.head_dim).permute(2, 0, 3, 1, 4)
         q, k, v = qkv[0], qkv[1], qkv[2]
         
+        if kv_cache is not None:
+            past_k, past_v = kv_cache
+            k = torch.cat([past_k, k], dim=2)
+            v = torch.cat([past_v, v], dim=2)
+            
+        new_kv_cache = (k, v)
+        
         if hasattr(F, "scaled_dot_product_attention"):
+            is_causal = (kv_cache is None and T > 1)
             out = F.scaled_dot_product_attention(
                 q,
                 k,
                 v,
                 attn_mask=None,
                 dropout_p=self.dropout.p if self.training else 0.0,
-                is_causal=True,
+                is_causal=is_causal,
             )
         else:
             scale = 1.0 / math.sqrt(self.head_dim)
             attn = q @ k.transpose(-2, -1) * scale
-            mask = torch.triu(
-                torch.ones(T, T, device=x.device, dtype=torch.bool),
-                diagonal=1,
-            )
-            attn = attn.masked_fill(mask, torch.finfo(attn.dtype).min)
+            if kv_cache is None and T > 1:
+                mask = torch.triu(
+                    torch.ones(T, T, device=x.device, dtype=torch.bool),
+                    diagonal=1,
+                )
+                attn = attn.masked_fill(mask, torch.finfo(attn.dtype).min)
             attn = F.softmax(attn, dim=-1)
             attn = self.dropout(attn)
             out = attn @ v
         
         out = out.transpose(1, 2).reshape(B, T, C)
-        return self.proj(out)
+        return self.proj(out), new_kv_cache
 
 
 class SwiGLU(nn.Module):
@@ -155,10 +164,11 @@ class TransformerBlock(nn.Module):
         self.norm2 = RMSNorm(config.embed_dim)
         self.dropout = nn.Dropout(config.dropout)
     
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = x + self.dropout(self.attn(self.norm1(x)))
+    def forward(self, x: torch.Tensor, kv_cache: tuple[torch.Tensor, torch.Tensor] | None = None) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+        attn_out, new_kv_cache = self.attn(self.norm1(x), kv_cache=kv_cache)
+        x = x + self.dropout(attn_out)
         x = x + self.dropout(self.ff(self.norm2(x)))
-        return x
+        return x, new_kv_cache
 
 
 class ByteTransformer(nn.Module):
@@ -188,22 +198,31 @@ class ByteTransformer(nn.Module):
         elif isinstance(module, nn.Embedding):
             torch.nn.init.normal_(module.weight.data, mean=0.0, std=0.02)
     
-    def forward(self, idx: torch.Tensor) -> torch.Tensor:
+    def forward(self, idx: torch.Tensor, use_cache: bool = False, past_key_values: list[tuple[torch.Tensor, torch.Tensor]] | None = None, start_pos: int = 0):
         B, T = idx.shape
         
-        pos = torch.arange(0, T, dtype=torch.long, device=idx.device)
+        pos = torch.arange(start_pos, start_pos + T, dtype=torch.long, device=idx.device)
         x = self.embed(idx) + self.pos_embed(pos)
         x = self.dropout(x)
         
         use_checkpoint = bool(getattr(self.config, "checkpoint_layers", False)) and self.training and torch.is_grad_enabled()
-        for layer in self.layers:
+        new_past = [] if use_cache else None
+        
+        for i, layer in enumerate(self.layers):
+            layer_cache = past_key_values[i] if past_key_values is not None else None
             if use_checkpoint:
-                x = checkpoint(layer, x, use_reentrant=False)
+                # KV caching with checkpointing is typically not supported for inference, but we preserve original logic
+                x, _ = checkpoint(layer, x, use_reentrant=False)
             else:
-                x = layer(x)
+                x, new_cache = layer(x, kv_cache=layer_cache)
+                if use_cache:
+                    new_past.append(new_cache)
         
         x = self.norm(x)
         logits = self.head(x)
+        
+        if use_cache:
+            return logits, new_past
         return logits
     
     def get_probs(self, idx: torch.Tensor) -> torch.Tensor:
@@ -212,9 +231,27 @@ class ByteTransformer(nn.Module):
     
     @torch.no_grad()
     def generate(self, idx: torch.Tensor, max_new: int, temperature: float = 1.0) -> torch.Tensor:
+        past_key_values = None
+        start_pos = 0
         for _ in range(max_new):
-            idx_cond = idx[:, -self.config.context_len:]
-            logits = self(idx_cond)
+            # If we exceed context_len, we would need to truncate past_key_values. 
+            # For simplicity in this demo wrapper, we'll just not use cache if context exceeds window
+            if idx.shape[1] > self.config.context_len:
+                idx_cond = idx[:, -self.config.context_len:]
+                logits = self(idx_cond)
+                past_key_values = None
+                start_pos = 0
+            else:
+                if past_key_values is None:
+                    logits, past_key_values = self(idx, use_cache=True, start_pos=start_pos)
+                    start_pos += idx.shape[1]
+                else:
+                    logits, past_key_values = self(idx[:, -1:], use_cache=True, past_key_values=past_key_values, start_pos=start_pos)
+                    start_pos += 1
+            
+            if isinstance(logits, tuple):
+                logits = logits[0]
+            
             logits = logits[:, -1, :] / temperature
             probs = F.softmax(logits, dim=-1)
             next_token = torch.multinomial(probs, num_samples=1)

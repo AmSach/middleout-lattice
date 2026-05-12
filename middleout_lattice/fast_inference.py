@@ -92,6 +92,7 @@ def _optional_file_compressors() -> list[tuple[str, object, object]]:
 
 
 def _auto_tune_settings(file_size: int, config) -> tuple[int, int]:
+    max_len = getattr(config, "context_len", 256)
     base_context = _auto_context_len(config)
     if file_size < 1_000_000:
         context = min(base_context, 128)
@@ -102,6 +103,10 @@ def _auto_tune_settings(file_size: int, config) -> tuple[int, int]:
     else:
         context = base_context
         chunk = 512
+        
+    if context + chunk > max_len:
+        chunk = max_len - context
+        
     return context, chunk
 
 
@@ -266,8 +271,7 @@ class FastCompressor:
 
     def compress(self, data: bytes) -> bytes:
         """Compress data using batched model predictions."""
-        if self.backend == "pytorch" and compress_with_model_parallel is not None and self.model is not None:
-            return compress_with_model_parallel(self.model, data, context_len=self.context_len, chunk_size=self.chunk_size)
+        self.context_len, self.chunk_size = _auto_tune_settings(len(data), self._config)
         self.context_len, self.chunk_size = _auto_tune_settings(len(data), self._config)
         print(f"Auto-tuned: context_len={self.context_len}, chunk_size={self.chunk_size}")
 
@@ -314,20 +318,66 @@ class FastCompressor:
         return b"NEUC2" + header + compressed
 
     def decompress(self, compressed: bytes) -> bytes:
-        if self.backend == "pytorch" and decompress_with_model_parallel is not None and self.model is not None:
-            return decompress_with_model_parallel(self.model, compressed, context_len=self.context_len)
-
-        from .neural_codec import decompress_with_model
-
-        if self.backend == "pytorch":
-            return decompress_with_model(self.model, compressed, context_len=self.context_len)
-
-        from .neural_codec import decompress_with_probs_fn
-
-        def probs_fn(context):
-            return self.get_probs(context)
-
-        return decompress_with_probs_fn(probs_fn, compressed, context_len=self.context_len)
+        import tempfile
+        from range_coder import RangeDecoder
+        
+        MAGIC = b"NEUC2"
+        if not compressed.startswith(MAGIC):
+            raise ValueError("invalid neural archive")
+            
+        original_len = struct.unpack("<I", compressed[len(MAGIC) : len(MAGIC) + 4])[0]
+        self.context_len, self.chunk_size = _auto_tune_settings(original_len, self._config)
+        
+        with tempfile.NamedTemporaryFile(delete=False) as f:
+            tmp_path = f.name
+            
+        try:
+            with open(tmp_path, "wb") as f:
+                f.write(compressed[len(MAGIC) + 4 :])
+                
+            decoder = RangeDecoder(tmp_path)
+            output = bytearray()
+            context = []
+            
+            with torch.inference_mode():
+                i = 0
+                while i < original_len:
+                    chunk_len = min(self.chunk_size, original_len - i)
+                    prefix = context[-self.context_len :]
+                
+                if prefix:
+                    seq = prefix.copy()
+                    start_pos = 0
+                    past_key_values = None
+                else:
+                    seq = [0]
+                    start_pos = 0
+                    past_key_values = None
+                    
+                for j in range(chunk_len):
+                    if past_key_values is None:
+                        logits, past_key_values = self.model(torch.tensor([seq], dtype=torch.long, device=self.device), use_cache=True, start_pos=start_pos)
+                        start_pos += len(seq)
+                    else:
+                        logits, past_key_values = self.model(torch.tensor([[seq[-1]]], dtype=torch.long, device=self.device), use_cache=True, past_key_values=past_key_values, start_pos=start_pos)
+                        start_pos += 1
+                        
+                    probs = F.softmax(logits[0, -1], dim=-1).detach().cpu().numpy()
+                    byte = decoder.decode(1, _probs_to_cumfreq(probs))[0]
+                    output.append(byte)
+                    seq.append(byte)
+                    
+                context.extend(output[-chunk_len:])
+                if len(context) > self.context_len:
+                    context = context[-self.context_len :]
+                i += chunk_len
+                
+            decoder.close()
+        finally:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+                
+        return bytes(output)
 
     def benchmark_formats(self, files: list[Path]) -> dict:
         rows = []

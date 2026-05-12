@@ -71,3 +71,9 @@ Thumbs.db
 *.tar.gz
 *.zip
 *.whl
+
+# Neural Compression specific
+*.onnx
+*.neuc
+*.backup_*
+*backup*
