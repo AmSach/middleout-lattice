@@ -46,8 +46,16 @@ def load_and_preprocess_data(data_dir, use_bwt=True, vocab_size=4096, context_le
     tokenizer.train(train_subset)
     tokenizer.save(str(PROJECT_ROOT / "bpe_tokenizer.json"))
     
-    print("Step 3: Tokenizing full dataset...")
-    tokens = tokenizer.encode(data_bytes)
+    print("Step 3: Tokenizing full dataset (Parallelized)...")
+    from multiprocessing import Pool
+    chunk_size = 100000
+    chunks = [data_bytes[i:i+chunk_size] for i in range(0, len(data_bytes), chunk_size)]
+    print(f"  Split dataset into {len(chunks)} chunks for parallel tokenization.")
+    
+    with Pool() as p:
+        tokens_list = p.map(tokenizer.encode, chunks)
+    
+    tokens = [t for sublist in tokens_list for t in sublist]
     print(f"Reduced {len(data_bytes)} bytes to {len(tokens)} tokens ({(len(tokens)/len(data_bytes))*100:.1f}%)")
     
     # Memory safety: Truncate tokens if dataset is too large
@@ -95,7 +103,7 @@ def main():
         vocab_size=args.vocab_size,
         context_len=256,
         embed_dim=256,
-        n_layers=6,
+        n_layers=4,
         n_heads=4,
         ff_dim=1024
     )
