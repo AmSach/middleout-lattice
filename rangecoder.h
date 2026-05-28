@@ -41,14 +41,14 @@ namespace rangecoder
         constexpr auto TOP8 = range_t(1) << (64 - 8);
         constexpr auto TOP16 = range_t(1) << (64 - 16);
 
-        auto hex_zero_filled(range_t bytes) -> std::string
+        inline auto hex_zero_filled(range_t bytes) -> std::string
         {
             std::stringstream sformatter;
             sformatter << std::setfill('0') << std::setw(sizeof(range_t) * 2) << std::hex << bytes;
             return sformatter.str();
         }
 
-        auto hex_zero_filled(byte_t byte) -> std::string
+        inline auto hex_zero_filled(byte_t byte) -> std::string
         {
             std::stringstream sformatter;
             sformatter << std::setfill('0') << std::setw(2) << std::hex << static_cast<int>(byte);
@@ -164,6 +164,7 @@ namespace rangecoder
     public:
         void start(const std::vector<byte_t> &bytes)
         {
+            m_data = 0;
             for (auto byte : bytes)
             {
                 m_bytes.push(byte);

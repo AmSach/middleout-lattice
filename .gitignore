@@ -1,79 +1,32 @@
+# Build output
+engine/build/
+*.o
+*.obj
+*.d
+
 # Python
 __pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-
-# Virtual environments
-venv/
-ENV/
-env/
+*.pyc
+*.pyo
+*.pyd
 .venv/
+venv/
+*.egg-info/
+dist/build/
+
+# Test artifacts
+test_ultimate_*/
+*.lattice
+
+# Large files / datasets
+local_dataset/*.lattice
 
 # IDE
-.idea/
-.vscode/
-*.swp
-*.swo
-*~
+.vs/
+.vscode/settings.json
+*.suo
+*.user
 
-# Jupyter
-.ipynb_checkpoints/
-
-# Testing
-.pytest_cache/
-.coverage
-htmlcov/
-
-# Type checking
-.mypy_cache/
-
-# Model checkpoints (large files)
-checkpoints/*.pt
-!checkpoints/.gitkeep
-*.pt
-*.pth
-*.bin
-
-# Data files
-data/
-*.csv
-*.json
-!tests/*.json
-
-# Logs
-logs/
-*.log
-
-# Temporary files
-*.tmp
-*.temp
+# OS
 .DS_Store
 Thumbs.db
-
-# Distribution
-*.tar.gz
-*.zip
-*.whl
-
-# Neural Compression specific
-*.onnx
-*.neuc
-*.backup_*
-*backup*
