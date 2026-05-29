@@ -1549,18 +1549,35 @@ std::pair<std::vector<uint8_t>, int> LatticeEngine::mask_and_shuffle(const std::
     }
 }
 
-// Thread-local persistent Zstd contexts — allocated once per thread, never freed
-// This eliminates the ~50µs per-call malloc/free overhead on hot paths
+// Thread-local wrappers to clean up Zstd contexts on thread exit, avoiding std::bad_alloc
+struct ThreadCCtxWrapper {
+    ZSTD_CCtx* ctx;
+    ThreadCCtxWrapper() {
+        ctx = ZSTD_createCCtx();
+    }
+    ~ThreadCCtxWrapper() {
+        if (ctx) ZSTD_freeCCtx(ctx);
+    }
+};
+
+struct ThreadDCtxWrapper {
+    ZSTD_DCtx* ctx;
+    ThreadDCtxWrapper() {
+        ctx = ZSTD_createDCtx();
+    }
+    ~ThreadDCtxWrapper() {
+        if (ctx) ZSTD_freeDCtx(ctx);
+    }
+};
+
 static ZSTD_CCtx* get_thread_cctx() {
-    thread_local ZSTD_CCtx* tl_cctx = nullptr;
-    if (!tl_cctx) tl_cctx = ZSTD_createCCtx();
-    return tl_cctx;
+    thread_local ThreadCCtxWrapper wrapper;
+    return wrapper.ctx;
 }
 
 static ZSTD_DCtx* get_thread_dctx() {
-    thread_local ZSTD_DCtx* tl_dctx = nullptr;
-    if (!tl_dctx) tl_dctx = ZSTD_createDCtx();
-    return tl_dctx;
+    thread_local ThreadDCtxWrapper wrapper;
+    return wrapper.ctx;
 }
 
 bool LatticeEngine::compress_zstd(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, int level, const std::vector<uint8_t>& dict) {
