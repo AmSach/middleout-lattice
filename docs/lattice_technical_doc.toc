@@ -1,0 +1,40 @@
+\contentsline {chapter}{\numberline {1}Introduction \& Overview}{4}{chapter.1}%
+\contentsline {section}{\numberline {1.1}What is Middleout-Lattice?}{4}{section.1.1}%
+\contentsline {section}{\numberline {1.2}Design Philosophy}{4}{section.1.2}%
+\contentsline {section}{\numberline {1.3}Pipeline at a Glance}{5}{section.1.3}%
+\contentsline {chapter}{\numberline {2}Core Algorithms}{6}{chapter.2}%
+\contentsline {section}{\numberline {2.1}Algorithm 1: ZIP-Aware Container Analysis}{6}{section.2.1}%
+\contentsline {subsection}{\numberline {2.1.1}Motivation}{6}{subsection.2.1.1}%
+\contentsline {subsection}{\numberline {2.1.2}ZIP Format Parsing}{6}{subsection.2.1.2}%
+\contentsline {subsection}{\numberline {2.1.3}Classification Rules}{6}{subsection.2.1.3}%
+\contentsline {section}{\numberline {2.2}Algorithm 2: SIMD Byte Transposition}{6}{section.2.2}%
+\contentsline {subsection}{\numberline {2.2.1}The Core Insight}{7}{subsection.2.2.1}%
+\contentsline {subsection}{\numberline {2.2.2}AVX2 Implementation}{7}{subsection.2.2.2}%
+\contentsline {subsection}{\numberline {2.2.3}Entropy Before and After}{8}{subsection.2.2.3}%
+\contentsline {section}{\numberline {2.3}Algorithm 3: Mantissa Masking (Virtually Lossless Mode)}{8}{section.2.3}%
+\contentsline {section}{\numberline {2.4}Algorithm 4: Zero-Search Backend Level Lock}{9}{section.2.4}%
+\contentsline {section}{\numberline {2.5}Algorithm 5: Neural-Suffix Ensembled Entropy Coding}{9}{section.2.5}%
+\contentsline {subsection}{\numberline {2.5.1}Order-16 PPM Suffix Tree}{9}{subsection.2.5.1}%
+\contentsline {subsection}{\numberline {2.5.2}Confidence-Weighted Ensemble}{9}{subsection.2.5.2}%
+\contentsline {section}{\numberline {2.6}Algorithm 6: Hebbian Online Logit Adaptation}{10}{section.2.6}%
+\contentsline {subsection}{\numberline {2.6.1}Motivation}{10}{subsection.2.6.1}%
+\contentsline {subsection}{\numberline {2.6.2}Update Rule}{10}{subsection.2.6.2}%
+\contentsline {chapter}{\numberline {3}Archive Format Specification}{11}{chapter.3}%
+\contentsline {section}{\numberline {3.1}Binary Layout}{11}{section.3.1}%
+\contentsline {section}{\numberline {3.2}Varint Encoding}{11}{section.3.2}%
+\contentsline {chapter}{\numberline {4}Benchmark Results}{12}{chapter.4}%
+\contentsline {section}{\numberline {4.1}Test Configuration}{12}{section.4.1}%
+\contentsline {section}{\numberline {4.2}Per-File Results}{12}{section.4.2}%
+\contentsline {section}{\numberline {4.3}Aggregate Ratio Chart}{13}{section.4.3}%
+\contentsline {section}{\numberline {4.4}Speed on Model Weights (Key Use Case)}{13}{section.4.4}%
+\contentsline {section}{\numberline {4.5}Losslessness Verification}{13}{section.4.5}%
+\contentsline {chapter}{\numberline {5}C++ Engine Architecture}{14}{chapter.5}%
+\contentsline {section}{\numberline {5.1}Class Hierarchy}{14}{section.5.1}%
+\contentsline {section}{\numberline {5.2}Build System}{14}{section.5.2}%
+\contentsline {section}{\numberline {5.3}CLI Usage}{14}{section.5.3}%
+\contentsline {chapter}{\numberline {6}Patent Claims Summary}{16}{chapter.6}%
+\contentsline {chapter}{\numberline {7}Distribution \& Deployment}{17}{chapter.7}%
+\contentsline {section}{\numberline {7.1}Distributable Package}{17}{section.7.1}%
+\contentsline {section}{\numberline {7.2}Building the C++ Engine}{17}{section.7.2}%
+\contentsline {chapter}{\numberline {A}Performance Data Tables}{18}{chapter.A}%
+\contentsline {section}{\numberline {A.1}Full Raw Results}{18}{section.A.1}%

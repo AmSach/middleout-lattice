@@ -1,0 +1,563 @@
+% =============================================================================
+% Middleout-Lattice Compression Engine — Patent Specification Filing Document
+% Format: USPTO / IPO standard patent application template
+% Compiled with: pdflatex -interaction=nonstopmode lattice_patent_spec.tex
+% =============================================================================
+\documentclass[12pt,a4paper]{article}
+
+% ---- Geometry and Formatting ------------------------------------------------
+\usepackage[
+  a4paper,
+  top=4cm, bottom=3cm,
+  left=4cm, right=3cm,
+  headheight=15pt
+]{geometry}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{setspace}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{indentfirst}
+\usepackage{caption} % Required to support \caption* without "Figure X: *" prefix
+
+% ---- TikZ and PGFPlots for Patent Drawings (Strict Monochrome Line Art) -----
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{
+  shapes.geometric, shapes.arrows, arrows.meta,
+  positioning, fit, calc, shadows, backgrounds,
+  decorations.pathreplacing, decorations.markings,
+  matrix, chains, scopes, patterns
+}
+
+% ---- Title block formatting --------------------------------------------------
+% Title commands removed to prevent page break
+
+% ---- Section heading styles for Patent ---------------------------------------
+\titleformat{\section}{\normalfont\large\bfseries\centering}{\thesection.}{0.5em}{\uppercase}
+\titleformat{\subsection}{\normalfont\bfseries}{\thesubsection}{0.5em}{}
+\titlespacing*{\section}{0pt}{10pt plus 2pt minus 2pt}{6pt plus 1pt}
+\titlespacing*{\subsection}{0pt}{8pt plus 2pt minus 2pt}{4pt plus 1pt}
+
+\setstretch{1.5} % Standard Patent 1.5 Line Spacing
+
+\begin{document}
+
+\begin{center}
+  \setstretch{1.2}
+  {\large \bfseries SYSTEM AND METHOD FOR HYBRID SIMD-ACCELERATED CONTEXT-MIXING LOSSLESS AND \\ VIRTUALLY-LOSSLESS DATA COMPRESSION} \\[0.8em]
+  {\normalsize \bfseries Aman Sachan}
+\end{center}
+\vspace{1.0em}
+
+% =============================================================================
+\section{Technical Field}
+% =============================================================================
+\noindent [0001] The present invention relates generally to systems and methods for data storage and digital transmission, and more particularly to hardware-accelerated lossless and virtually-lossless data compression for machine learning model weight files, structured text formats, and source code archives.
+
+% =============================================================================
+\section{Background Art}
+% =============================================================================
+\noindent [0002] In modern computer systems, data storage and network bandwidth consumption represent severe physical bottlenecks. These bottlenecks are particularly critical in the field of Artificial Intelligence (AI) and Machine Learning (ML), where neural network model parameters (often referred to as model weights) are distributed across global clusters during training and deployed millions of times daily to edge devices and cloud endpoints for inference. Checking and distributing these weights often requires handling individual files ranging from several gigabytes to hundreds of gigabytes, leading to immense latency and storage cost.
+
+\noindent [0003] General-purpose file compression utilities, such as ZStandard, Brotli, LZMA, and bzip2, operate based on the Lempel-Ziv dictionary-matching algorithm (LZ77). These utilities identify repeating sequential byte patterns within a sliding dictionary window. While highly optimized for natural language text, web formats (HTML, CSS, JS), and general binary files, these generic compressors perform poorly when applied to numerical tensor weights.
+
+\noindent [0004] Machine learning model weights are typically stored in multi-byte floating-point formats, such as 32-bit single-precision (float32) or 16-bit half-precision (float16, bfloat16) formats. Under the standard IEEE 754 representation, floating-point numbers consist of interleaved fields: a sign bit, exponent bits, and mantissa bits. In typical neural network layers, adjacent weights share similar exponents and signs. However, because these fields are interleaved with highly entropic (random-looking) mantissa bytes every 2 or 4 bytes, standard LZ77 sliding window matchers are mathematically blinded by the high-frequency mantissa noise and cannot detect the underlying exponent correlation. Consequently, applying Zstandard or Brotli directly to PyTorch weight checkpoints yields minimal compression ratios, typically capped at 1.08$\times$.
+
+\noindent [0005] Scientific lossy compressors (such as ZFP) are designed to compress spatial grids but introduce uncontrolled and unpredictable distortions that can degrade model training stability or inference quality. Casting-based quantization techniques (such as FP16, INT8, or INT4) permanently alter the weight values and degrade precision. They are not lossless and are unsuitable for archiving original high-fidelity training checkpoints, which must be preserved for checkpointing, fine-tuning, and deployment.
+
+\noindent [0006] Furthermore, context-mixing engines (such as the PAQ family) achieve extreme compression ratios but suffer from massive computational overhead, typically processing data at less than 1 MB/s, which is far too slow for practical production systems.
+
+\noindent [0007] Therefore, there is an urgent need for a unified compression system and method that can automatically detect, route, and compress numerical model weights, structured datasets, and source code at high throughput while achieving state-of-the-art compression ratios.
+
+% =============================================================================
+\section{Summary of the Invention}
+% =============================================================================
+\noindent [0008] The present invention provides a unified, multi-threaded storage and compression system and method, designated as ``Middleout-Lattice'' or ``Lattice,'' which addresses the aforementioned deficiencies.
+
+\noindent [0009] According to one embodiment of the invention, a system parses input files or containers (such as PyTorch \texttt{.pt} or \texttt{.safetensors} files) to identify internal numerical tensor streams and route them separately from metadata streams. A ZIP-aware container analyzer scans for EOCD (End of Central Directory) signatures to extract and classify individual entries without requiring heavy machine learning libraries or runtime environments.
+
+\noindent [0010] According to another embodiment of the invention, a hardware-accelerated SIMD (Single Instruction Multiple Data) transposition kernel rearranges the byte layout of multi-byte structured data (including float32/float16 neural network weights, 16-bit audio samples, and 24-bit RGB pixel data) by columns. For float32 arrays, bytes of identical significance are grouped contiguously into four separate channels (byte-planes). Following transposition, a per-plane delta encoding filter is applied to each byte-plane independently, replacing each byte $b_i$ with $b_i - b_{i-1}$ (modulo 256). This converts long runs of similar values into long runs of near-zero values, reducing the Shannon entropy of the exponent byte-plane from approximately 3.0 bits per byte to approximately 0.1 bits per byte. Grouping and delta encoding thus dramatically reduces entropy and exposes long runs of identical bytes, allowing standard downstream entropy coders to compress them with near-zero overhead. A scalar fallback is provided for platforms lacking SIMD support.
+
+\noindent [0011] According to another embodiment of the invention, a virtually-lossless compression mode is provided. The lowest-significance mantissa byte column of the transposed buffer is cleared to zero using a vector register clear or AND instruction. This eliminates high-frequency noise from the least significant bits of the weight parameters, resulting in a 15--30\% compression ratio boost with negligible PSNR degradation ($>130$ dB) and less than 0.01\% impact on neural network validation accuracy.
+
+\noindent [0012] According to another embodiment of the invention, a Zero-Search Backend Level Lock is provided. Upon routing to the transposed numerical pipeline, the downstream Zstandard compressor is locked to its lowest compression level (Level 1). Because transposition pre-conditions the data to contain long homogeneous runs of identical bytes, Zstd's expensive sliding-window dictionary search is bypassed. This optimization speeds up tensor compression by 3--5$\times$ and reduces decompression latency by up to 90$\times$ compared to Brotli or high-level Zstd.
+
+\noindent [0013] According to another embodiment of the invention, text and source code files are processed through a two-tier BPE (Byte-Pair Encoding) tokenization and ensembled context-mixing pipeline. The first tier utilizes a common embedded static vocabulary to compress common English words into 2-byte token structures carrying word indices and case flags. The second tier scans files dynamically to replace high-frequency identifiers with 1-byte codes.
+
+\noindent [0014] According to another embodiment of the invention, an Order-16 PPM (Prediction by Partial Matching) suffix prediction table is maintained. The table uses FNV-1a hashing to achieve $O(1)$ context lookups. A confidence-weighted ensemble blending formula blends the PPM predictions with unigram and external probability distributions. The confidence weight scales linearly with the highest matching context order. An online Hebbian logit adaptation layer corrects prediction logits in-place on a byte-by-byte basis to adapt to domain drift without requiring backpropagation or gradient storage.
+
+\noindent [0015] According to another embodiment of the invention, the PPM window is implemented as a 256-byte circular ring buffer residing entirely in L1 cache, achieving a 3$\times$ speedup over vector-copy sliding windows. Parallel compression and decompression scale near-linearly across CPU cores using a multi-threaded thread pool with pre-allocated thread-local contexts. A hardware-accelerated SSE4.2 CRC32c Castagnoli checksum footer ensures byte-for-byte archive integrity.
+
+\noindent [0015a] According to another embodiment of the invention, a pre-compressed format detector identifies input files that are already entropy-coded (such as JPEG, PNG, MP3, MP4, ZIP, and GZ formats) by file extension. Files identified as pre-compressed are stored with minimal overhead, avoiding the CPU cost and potential output inflation associated with re-compressing already-compressed data. For pre-compressed files, a fast trial compression at Level 1 is attempted, and the raw bytes are stored directly if the trial fails to reduce size.
+
+% =============================================================================
+\section{Brief Description of the Drawings}
+% =============================================================================
+\noindent [0016] Embodiments of the present invention will now be described, by way of example only, with reference to the accompanying drawings, in which:
+
+\noindent [0017] FIG. 1 is a block diagram illustrating the unified Middleout-Lattice compression pipeline, showing routing of numerical tensors and text/general data;
+
+\noindent [0018] FIG. 2 is a schematic diagram illustrating the binary ZIP layout parsing and file classification executed by the container analyzer;
+
+\noindent [0019] FIG. 3 is a schematic diagram illustrating the SIMD-accelerated byte-channel transposition transform for a float32 array;
+
+\noindent [0020] FIG. 4 is a graph showing the Shannon entropy of individual byte-planes before and after transposition;
+
+\noindent [0021] FIG. 5 is a flow diagram illustrating the Zero-Search Backend Level Lock execution;
+
+\noindent [0022] FIG. 6 is a graph showing the confidence weight scaling curve as a function of matched PPM context order; and
+
+\noindent [0023] FIG. 7 is a block diagram of the Hebbian online adaptation loop.
+
+% =============================================================================
+\section{Detailed Description of the Preferred Embodiments}
+% =============================================================================
+\noindent [0024] The system architecture, data structures, and associated methods of the present invention will now be described in detail. FIG. 1 illustrates a block diagram of the overall data routing and compression architecture 100. The architecture 100 is designed to run on a computer system comprising a central processing unit (CPU), a physical memory, and specialized vector registers (such as Intel AVX2/AVX-512 or ARM NEON registers).
+
+\noindent [0025] As shown in FIG. 1, an input file or container 102 is retrieved from storage or a network stream and directed to a ZIP-aware container analyzer 104. The input file or container 102 is typically a serialized ZIP-based container, such as a PyTorch checkpoint file (\texttt{.pt}) or a SafeTensors checkpoint file (\texttt{.safetensors}), containing interleaved numerical tensors, text files, and metadata.
+
+\noindent [0026] The ZIP-aware container analyzer 104 parses the binary structure of the container 102 without loading heavy runtime libraries (e.g., without initializing Python or PyTorch frameworks) by scanning the container from the end to find the End of Central Directory (EOCD) signature. The analyzer 104 extracts file paths and entry offsets, and sends them to a routing decision selector 106. The routing decision selector 106 classifies each entry stream based on its path pattern and file type. If the entry name matches a numerical tensor path (e.g., containing the folder name \texttt{/data/}), it is routed to a hardware-accelerated SIMD transposition kernel 108. If the entry matches a text or source-code pattern (e.g., text, source code files, or other general text data), it is routed to an Order-16 Prediction by Partial Matching (PPM) context-mixing compressor 114. Generic metadata (e.g., serialized Python pickle files ending in \texttt{.pkl} or configuration files ending in \texttt{.json}) are either copied byte-identically or sent directly to the downstream entropy coder without transposition.
+
+\noindent [0027] For numerical tensor streams routed to the SIMD transposition kernel 108, the byte layout of the multi-byte floating-point numbers is transposed by column. The output of the SIMD transposition kernel 108 is optionally passed to a mantissa masker 110 (when operating in a virtually-lossless compression mode), which clears the low-significance byte-planes to zero to reduce entropy. The transposed and optionally masked stream is then routed to a backend entropy coder 112 (such as a ZStandard encoder). Crucially, the backend entropy coder 112 is locked to Level 1 (lowest level) using a Zero-Search Backend Level Lock. Because the transposition pre-conditions the data to form long runs of identical bytes, ZStandard's sliding-window dictionary search is bypassed, allowing fast Huffman or Asymmetric Numeral System (ANS) coding to compress the data at high throughput.
+
+\noindent [0028] For text or source-code streams routed to the Order-16 PPM compressor 114, the symbols are predicted using ensembled suffix tree distributions. The predictions are refined in-place using a Hebbian logit adapter 116. The adapted probability distribution is then encoded into the output stream by a range coder 118. Both the numerical branch and the text branch write their compressed outputs into the output LATTICE archive 120, which is appended with a Castagnoli CRC-32 checksum footer 122 computed using hardware-accelerated SSE4.2 instructions to guarantee integrity.
+
+\noindent [0029] FIG. 2 shows a schematic diagram of the binary ZIP container parsing and classification process 200. The ZIP container 200 consists of a sequence of entry files, each prefixed with a Local File Header (LFH) signature 202 containing the magic bytes \texttt{PK\textbackslash x03\textbackslash x04}. Following the LFH 202 is the filename metadata field 204, which stores the path of the entry, followed by the compressed or uncompressed data stream payload 206. At the end of the container is the Central Directory table 208, prefixed with the magic bytes \texttt{PK\textbackslash x01\textbackslash x02}, which lists offsets to all LFHs. The container terminates with the End of Central Directory (EOCD) record 210, prefixed with \texttt{PK\textbackslash x05\textbackslash x06}. The container analyzer 104 scans the container from the end to locate the EOCD record 210, extracts the Central Directory offset, and uses the EOCD Pointer Offset 212 to directly read the entry list. This allows the system to read and classify all entry names 204 in a single seek-and-read operation, bypassing the parsing of individual payloads 206.
+
+\noindent [0030] FIG. 3 illustrates the SIMD-accelerated byte-channel transposition transform 300. The input consists of a row-major array of 32-bit single-precision floating-point numbers 300. Four adjacent floats (Float A 302a, Float B 302b, Float C 302c, and Float D 302d) are loaded into a 256-bit SIMD vector register 304 (such as a YMM register in the x86 architecture). A pre-computed shuffle mask is loaded into another vector register 306. A single SIMD vector shuffle instruction 308 (such as the AVX2 instruction \texttt{\_mm256\_shuffle\_epi8}) is executed to group the bytes within each 128-bit lane. The output is permuted across lanes to form four contiguous column-major byte-planes 306: a low-significance mantissa byte plane $\mathbf{b}^{(0)}$ 310, a mid-significance mantissa byte plane $\mathbf{b}^{(1)}$ 312, a high-significance mantissa byte plane $\mathbf{b}^{(2)}$ 314, and a combined exponent/sign byte plane $\mathbf{b}^{(3)}$ 316.
+
+\noindent [0031] In virtually-lossless mode, the low-significance mantissa byte plane $\mathbf{b}^{(0)}$ 310 is passed through a Vector Masking Unit 318, which executes a vector clear or vector bitwise AND operation using a register mask. This sets all bytes in the low-significance plane 310 to zero, creating a Zeroed/Masked Low-Mantissa Plane 320. This completely eliminates the high-frequency numerical noise associated with the least significant bits of the floating-point values, reducing the Shannon entropy of that channel to zero and providing a substantial boost to downstream compression ratio with negligible impact on mathematical accuracy.
+
+\noindent [0032] FIG. 4 is a graph showing the Shannon entropy 400 of the individual byte-planes before and after transposition. The vertical axis 402 represents the Shannon entropy in bits per byte (ranging from 0 to 8), and the horizontal axis 404 lists the byte-planes. When the data is stored in the raw interleaved format, the entropy is uniformly high (close to 8.0 bits/byte) across all positions, as shown by the hatched bars. After transposition, the entropy of the exponent/sign plane $\mathbf{b}^{(3)}$ 316 drops dramatically to approximately 3.0 bits/byte, and the high-significance mantissa plane drops to 3.5 bits/byte. If masking is applied, the entropy of the low-significance plane $\mathbf{b}^{(0)}$ drops to exactly 0.0 bits/byte. This significant drop in entropy enables simple and fast downstream entropy coding to achieve high compression ratios.
+
+\noindent [0033] FIG. 5 is a flow diagram illustrating the Zero-Search Backend Level Lock execution 500. When a transposed byte stream 502 is routed to the backend compressor, a pipeline flag \texttt{is\_transposed} 504 is set to \texttt{true}. This flag triggers a ZStandard encoder level locking step 506, which forces the ZStandard compressor to operate at its lowest level (Level 1). At Level 1, the compressor's sliding-window dictionary search stage 508 is bypassed. Because transposition has pre-conditioned the data to contain long runs of identical bytes, the compressor executes a direct hash-matching and Huffman or Asymmetric Numeral System (ANS) coding stage 510. Bypassing the dictionary search stage reduces the compression time by up to 95\% while maintaining equivalent or superior compression ratios, and the compressed byte stream is written to the output file 512.
+
+\noindent [0034] FIG. 6 shows the confidence weight scaling curve 600 used in the context-mixing pipeline. The vertical axis 602 represents the ensemble confidence weight $c$ (bounded between 0.50 and 0.9999), and the horizontal axis 604 represents the matched PPM context order $k^*$ (ranging from 0 to 16). The confidence weight $c$ scales along the curve 606 according to a linear interpolation between a minimum confidence 608 of 0.50 (when $k^*=0$, representing no context match) and a maximum confidence 610 of 0.9999 (when $k^*=16$, representing a full order-16 context match). This allows the system to rely heavily on the high-order PPM predictions when long context matches are found, while fallback to unigram or neural distributions is weighted equally when context match order is low.
+
+\noindent [0035] FIG. 7 illustrates the Hebbian online adaptation loop 700. A base prediction model (comprising the ensembled PPM and unigram/neural distributions) outputs a base probability distribution $P_{\text{blend}}$ 702. A context-specific correction table $T[\text{ctx}]$ 704 stores logit corrections (256 floating-point values per active context hash). A vector addition unit 705 adds the corrections to the base distribution, and the result is passed through a clamping and normalization unit 706 to output the adapted probability distribution $P_{\text{adapted}} = \text{clip+norm}(P_{\text{blend}} + T)$. The range coder 708 encodes the incoming symbol using $P_{\text{adapted}}$. Once the actual observed byte $x^*$ 710 is processed, it is fed back through an error calculation block 712, which computes the prediction error vector as the difference between the one-hot symbol vector $\mathbf{1}[x^*]$ and $P_{\text{adapted}}$. A logit update block 714 applies a Hebbian update rule $\delta_h \mathrel{+}= \eta \cdot \text{error}$ and updates the correction table 704 in-place. This local online feedback loop operates byte-by-byte without backpropagation, allowing the engine to dynamically adapt to local context variations.
+
+\noindent [0036] While the preferred embodiments of the present invention have been described with reference to specific hardware implementations (such as SIMD registers, CPUs, and ZStandard compression levels), it will be understood by those skilled in the art that the present invention is not limited thereto. The techniques described herein may be implemented on any computing device, including but not limited to central processing units (CPUs), graphics processing units (GPUs), tensor processing units (TPUs), field-programmable gate arrays (FPGAs), application-specific integrated circuits (ASICs), or microcontrollers. Furthermore, the term "container file" is not restricted to ZIP-based formats (like \texttt{.pt} or \texttt{.safetensors}) but encompasses any structured storage format, including HDF5, Parquet, Protocol Buffers, or serialized streams. The term "entropy coder" or "backend compressor" encompasses any lossless data compression algorithm, including but not limited to Huffman coding, Arithmetic coding, Range coding, Asymmetric Numeral Systems (ANS), Deflate, LZ4, or Brotli. The term "neural network weights" includes any multi-dimensional arrays of floating-point numbers (such as float64, float32, float16, bfloat16, or float8) or quantized integers. Accordingly, the described embodiments are illustrative and not restrictive, and the scope of the invention is defined solely by the claims.
+
+% =============================================================================
+\section{Claims}
+% =============================================================================
+\textbf{WHAT IS CLAIMED IS:}
+
+\begin{enumerate}[label=\arabic*., leftmargin=2em, topsep=2pt, itemsep=4pt, parsep=0pt, partopsep=0pt]
+  \item A computer-implemented system for compressing structured data containers, the system comprising: \\
+  \hspace*{2em} a memory storing instructions; and \\
+  \hspace*{2em} one or more processors configured to execute the instructions to: \\
+  \hspace*{4em} analyze a binary structure of an input data container by scanning the container to identify individual data streams contained within, without invoking external runtime environments or application-specific libraries; \\
+  \hspace*{4em} classify each identified stream as one of a numerical data stream, a text or source-code stream, or a generic data stream, based on path patterns, file extension patterns, or binary content signatures; \\
+  \hspace*{4em} route the numerical data stream to a transposition and entropy coding pipeline; \\
+  \hspace*{4em} route the text or source-code stream to a context-mixing entropy coding pipeline; and \\
+  \hspace*{4em} route any pre-compressed data stream to a passthrough storage path that bypasses entropy coding; \\
+  \hspace*{2em} wherein the streams are processed in parallel using a multi-threaded worker pool, each worker maintaining a persistent thread-local compression context that is reused across sequential file compressions without deallocation; and \\
+  \hspace*{2em} wherein the compressed outputs are assembled into a self-describing archive comprising a format version identifier, per-file metadata, and an integrity checksum footer.
+
+  \item The system of claim 1, wherein the transposition and entropy coding pipeline for the numerical data stream comprises: \\
+  \hspace*{2em} loading a block of multi-byte numerical data into a vector register of the processor; \\
+  \hspace*{2em} transposing the byte layout of the block using a vector shuffle instruction with a pre-computed shuffle mask to group bytes of identical significance positions contiguously, thereby creating a plurality of homogenous byte-plane channels; \\
+  \hspace*{2em} applying a per-plane delta encoding filter to each byte-plane channel independently, wherein each byte $b_i$ within a byte-plane is replaced by $(b_i - b_{i-1}) \bmod 256$, thereby converting runs of correlated values into runs of near-zero values; and \\
+  \hspace*{2em} routing the transposed and delta-encoded byte-plane channels to an entropy coder with its compression level locked to the lowest available setting to bypass dictionary search operations; \\
+  \hspace*{2em} wherein the multi-byte numerical data comprises data elements of 2, 3, or 4 bytes in width, including at least one of: 32-bit or 16-bit floating-point neural network weights, 16-bit audio samples, or multi-byte pixel colour channels.
+
+  \item The system of claim 2, wherein the transposition pipeline further comprises a virtually-lossless compression mode in which the byte-plane channel representing the lowest-significance mantissa bytes of floating-point values is set to zero using an in-register vector masking operation prior to entropy coding, thereby reducing the Shannon entropy of that channel to zero with negligible impact on numerical accuracy.
+
+  \item The system of claim 1, wherein the processor is further configured to, for each classified stream, trial-compress the stream using a plurality of distinct compression backends, measure the compressed output size of each trial, and select the trial producing the smallest compressed output for inclusion in the archive, wherein the selection is performed independently per file or per concatenated solid block.
+
+  \item A computer-implemented method for ensembled entropy coding of a symbol stream, the method comprising: \\
+  \hspace*{2em} maintaining a prediction table indexed up to a maximum context order $M$ in a circular ring buffer, wherein context entries are indexed by a hash function applied to context bytes, and context window advancement comprises an O(1) modulo head pointer advance; \\
+  \hspace*{2em} for each symbol position, querying the prediction table from order $M$ down to order 1 to determine the highest matching context order $k^*$ and retrieving a first probability distribution $P_{\text{PPM}}$; \\
+  \hspace*{2em} computing a confidence weight $c$ as a function of $k^*$ relative to $M$; \\
+  \hspace*{2em} blending the first probability distribution $P_{\text{PPM}}$ with a baseline probability distribution using the confidence weight $c$ to obtain an ensembled probability distribution $P_{\text{ensemble}}$; \\
+  \hspace*{2em} applying online logit adaptation by adding a context-specific correction vector $\delta_h$ to $P_{\text{ensemble}}$ and normalising to a probability simplex to obtain $P_{\text{adapted}}$; \\
+  \hspace*{2em} encoding the current symbol using $P_{\text{adapted}}$ via a range coder or arithmetic coder; and \\
+  \hspace*{2em} updating the correction vector $\delta_h$ in-place using an update rule that increments the entry corresponding to the observed symbol and decrements all other entries proportionally to their adapted probability.
+
+  \item The method of claim 5, wherein the confidence weight $c$ is computed as:
+  \begin{equation*}
+    c = \min\!\left(c_{\text{max}},\;\; c_{\text{min}} + \frac{k^*}{M} (c_{\text{max}} - c_{\text{min}})\right)
+  \end{equation*}
+  where $c_{\text{max}}$ and $c_{\text{min}}$ are predetermined constants; and \\
+  \hspace*{2em} wherein the correction vector update rule is a Hebbian learning rule:
+  \begin{equation*}
+    \delta_h(x^*) \leftarrow \delta_h(x^*) + \eta
+  \end{equation*}
+  \begin{equation*}
+    \delta_h(x) \leftarrow \delta_h(x) - \eta \cdot P_{\text{adapted}}(x) \quad \forall x \neq x^*
+  \end{equation*}
+  where $x^*$ is the observed symbol and $\eta$ is a learning rate.
+
+  \item The system of claim 1, wherein the text or source-code stream is pre-processed using a multi-tier tokenisation scheme comprising: \\
+  \hspace*{2em} a first tier replacing common vocabulary words with multi-byte token codes, each token code comprising a word index and a case-type flag; and \\
+  \hspace*{2em} a second tier replacing high-frequency identifiers with single-byte dynamic token codes determined per file; \\
+  \hspace*{2em} and wherein the tokenised stream is routed to both a dictionary-based compressor and a Burrows-Wheeler Transform followed by Move-To-Front coding and zero-Run-Length Encoding, and the smaller output is selected.
+
+  \item The system of claim 1, wherein the self-describing archive further comprises: \\
+  \hspace*{2em} a magic identification header; \\
+  \hspace*{2em} a format version field enabling forward-compatible archive evolution; \\
+  \hspace*{2em} a mode flag indicating whether files are stored independently or concatenated into a solid block sharing a trained dictionary; \\
+  \hspace*{2em} an embedded trained dictionary generated from corpus sampling; and \\
+  \hspace*{2em} a hardware-accelerated integrity checksum footer; \\
+  \hspace*{2em} wherein the archive supports both random-access extraction of individual files in non-solid mode and cross-file redundancy exploitation in solid mode.
+
+  \item The system of claim 1, wherein decompression of the archive is parallelised by: \\
+  \hspace*{4em} sequentially reading all per-file metadata and compressed payloads from the archive into memory; \\
+  \hspace*{4em} dispatching decompression of each file to a parallel worker pool, wherein each decompression task independently invokes the inverse transform corresponding to the file's compression mode without inter-task synchronisation; and \\
+  \hspace*{4em} writing the decompressed output files to a destination after all parallel decompression tasks have completed.
+
+  \item A non-transitory computer-readable storage medium storing instructions that, when executed by one or more processors, cause the one or more processors to perform the method of claim 5 in combination with the system of claim 1.
+\end{enumerate}
+
+\newpage
+
+% =============================================================================
+\section{Abstract of the Disclosure}
+% =============================================================================
+A system and method for hybrid lossless and virtually-lossless data compression. A container-aware preprocessor classifies and routes data streams to numerical transposition or context-mixing pipelines. The numerical pipeline transposes multi-byte structured data using vector processing instructions to group bytes by significance column, applies per-plane delta encoding to reduce byte-plane entropy to near-zero, and optionally masks low-order mantissa bytes for virtually-lossless compression. A backend compressor with its level locked to minimum exploits the pre-conditioned data without dictionary search overhead. The context-mixing pipeline uses a tokenizer, an Order-$M$ prediction table with hash-indexed context lookup in a circular ring buffer, confidence-weighted ensemble blending, and an online Hebbian logit adaptation layer to compress text and code streams while correcting probability drift in-place. Multi-threaded parallel compression and decompression, trial-based multi-codec selection, and an integrity checksum footer are integrated into a self-describing archive format.
+
+\clearpage
+
+% ---- FIG 1 ----
+\begin{figure}[p]
+\centering
+\vspace*{\fill}
+\begin{tikzpicture}[
+    node distance=0.6cm and 0.5cm,
+    box/.style={rounded corners=4pt, draw=black, thick, minimum width=3.4cm, minimum height=0.9cm,
+                text centered, align=center, font=\small\bfseries, fill=white, inner sep=4pt},
+    input/.style={box, fill=black, text=white},
+    proc/.style={box, fill=white},
+    simd/.style={box, fill=lightgray!30},
+    entropy/.style={box, fill=lightgray!30},
+    output/.style={box, fill=black, text=white},
+    decision/.style={diamond, draw=black, thick, fill=white, aspect=2.5,
+                     font=\small\bfseries, inner sep=2pt, align=center},
+    arr/.style={-{Stealth[length=5pt]}, thick, color=black},
+  ]
+
+  % Input
+  \node[input] (inp) {Input File/Container\\102};
+
+  % ZIP Analyzer
+  \node[proc, below=of inp] (zip) {ZIP-Aware Analyzer\\104};
+  \draw[arr] (inp) -- (zip);
+
+  % Decision
+  \node[decision, below=0.6cm of zip] (dec) {Tensor?\\106};
+  \draw[arr] (zip) -- (dec);
+
+  % SIMD branch (left)
+  \node[simd, below left=0.9cm and 1.5cm of dec] (trans) {SIMD Transposer\\108};
+  \draw[arr] (dec.west) -| node[above,font=\scriptsize,pos=0.25]{Yes} (trans);
+
+  \node[simd, below=0.6cm of trans] (mask) {Mantissa Masker\\110};
+  \draw[arr] (trans) -- (mask);
+
+  \node[proc, below=0.6cm of mask] (zstd1) {ZStandard L1 Lock\\112};
+  \draw[arr] (mask) -- (zstd1);
+
+  % PPM branch (right)
+  \node[entropy, below right=0.9cm and 1.5cm of dec] (ppm) {Order-16 PPM\\114};
+  \draw[arr] (dec.east) -| node[above,font=\scriptsize,pos=0.25]{No} (ppm);
+
+  \node[entropy, below=0.6cm of ppm] (hebbian) {Hebbian Adapter\\116};
+  \draw[arr] (ppm) -- (hebbian);
+
+  \node[entropy, below=0.6cm of hebbian] (range) {Range Coder\\118};
+  \draw[arr] (hebbian) -- (range);
+
+  % Merge (Positioned below the columns to prevent crossing lines)
+  \node[output] (out) at (0, -8.8) {LATTICE Archive\\120};
+  \draw[arr] (zstd1.south) |- (out.west);
+  \draw[arr] (range.south) |- (out.east);
+
+  % CRC
+  \node[proc, below=0.6cm of out] (crc) {CRC-32 Footer\\122};
+  \draw[arr] (out) -- (crc);
+
+\end{tikzpicture}
+\vspace*{\fill}
+\caption*{FIG. 1}
+\end{figure}
+
+\clearpage
+
+% ---- FIG 2 ----
+\begin{figure}[p]
+\centering
+\vspace*{\fill}
+\begin{tikzpicture}[
+    every node/.style={font=\small},
+    box/.style={draw=black, thick, minimum height=0.7cm, text centered, inner sep=4pt, fill=white, align=center},
+    sig/.style={box, fill=lightgray!30, minimum width=2.5cm},
+    meta/.style={box, fill=white, minimum width=2.5cm},
+    data/.style={box, fill=lightgray!60, minimum width=3cm},
+    arr/.style={-{Stealth[length=4pt]}, thick, color=black},
+  ]
+
+  % ZIP file layout (horizontal)
+  \node[sig] (lfh1) at (0,0) {LFH \texttt{PK\textbackslash x03\textbackslash x04}\\202};
+  \node[meta, right=-\pgflinewidth of lfh1] (fn1) {filename\\204};
+  \node[data, right=-\pgflinewidth of fn1] (d1) {data stream\\206};
+
+  \node[sig, below=0.5cm of lfh1] (lfh2) {LFH \texttt{PK\textbackslash x03\textbackslash x04}\\202};
+  \node[meta, right=-\pgflinewidth of lfh2] (fn2) {filename\\204};
+  \node[data, right=-\pgflinewidth of fn2] (d2) {data stream\\206};
+
+  \node[sig, below=0.5cm of lfh2] (cd) {Central Dir \texttt{PK\textbackslash x01\textbackslash x02}\\208};
+  \node[meta, right=-\pgflinewidth of cd] (cdmeta) {all entries};
+
+  \node[sig, below=0.5cm of cd] (eocd) {EOCD \texttt{PK\textbackslash x05\textbackslash x06}\\210};
+  \node[meta, right=-\pgflinewidth of eocd] (eocdmeta) {offsets, counts};
+
+  % Labels/Pointer
+  \draw[arr] (eocd.south) -- ++(0,-0.4) node[below,font=\scriptsize\bfseries]{EOCD Pointer Offset 212};
+
+\end{tikzpicture}
+\vspace*{\fill}
+\caption*{FIG. 2}
+\end{figure}
+
+\clearpage
+
+% ---- FIG 3 ----
+\begin{figure}[p]
+\centering
+\vspace*{\fill}
+\begin{tikzpicture}[scale=0.78, transform shape,
+    cell/.style={draw=black, thick, minimum width=0.9cm, minimum height=0.6cm, text centered, font=\tiny\bfseries, fill=white},
+    mL/.style={cell, fill=lightgray!20},
+    mM/.style={cell, fill=lightgray!10},
+    mH/.style={cell, fill=white},
+    es/.style={cell, fill=lightgray!50},
+    arr/.style={-{Stealth[length=6pt]}, ultra thick, color=black},
+    lbl/.style={font=\scriptsize\bfseries},
+  ]
+
+  %---- ROW-MAJOR (before) ----
+  \node[lbl] at (0,2.6) {Row-Major Float32 Array 300};
+
+  \foreach \i/\c/\lbl in {
+    0/mL/m0, 1/mM/m1, 2/mH/m2, 3/es/e+s,
+    4/mL/m0, 5/mM/m1, 6/mH/m2, 7/es/e+s,
+    8/mL/m0, 9/mM/m1, 10/mH/m2, 11/es/e+s,
+    12/mL/m0, 13/mM/m1, 14/mH/m2, 15/es/e+s
+  } {
+    \node[\c] at ({\i*0.9-6.75}, 1.6) {\lbl};
+  }
+
+  % Braces
+  \draw[decorate,decoration={brace,amplitude=4pt}] (-6.75+0.45,1.95) -- (-6.75+0.45+0.9*3,1.95)
+    node[midway,above=4pt,font=\tiny]{Float A 302a};
+  \draw[decorate,decoration={brace,amplitude=4pt}] (-6.75+0.45+0.9*4,1.95) -- (-6.75+0.45+0.9*7,1.95)
+    node[midway,above=4pt,font=\tiny]{Float B 302b};
+  \draw[decorate,decoration={brace,amplitude=4pt}] (-6.75+0.45+0.9*8,1.95) -- (-6.75+0.45+0.9*11,1.95)
+    node[midway,above=4pt,font=\tiny]{Float C 302c};
+  \draw[decorate,decoration={brace,amplitude=4pt}] (-6.75+0.45+0.9*12,1.95) -- (-6.75+0.45+0.9*15,1.95)
+    node[midway,above=4pt,font=\tiny]{Float D 302d};
+
+  % Arrow
+  \node[font=\small\bfseries] (shuffle_op) at (0,0.7) {SIMD Vector Shuffle Operation 308};
+  \draw[arr] (0,1.2) -- (shuffle_op);
+  \draw[arr] (shuffle_op) -- (0,0.2);
+
+  %---- COLUMN-MAJOR (after) ----
+  \node[lbl] at (0,-0.3) {Column-Major Byte-Planes 306};
+
+  % Column 0: all m0
+  \foreach \i in {0,1,2,3} {
+    \node[mL] (m0_\i) at ({(\i-1.5)*0.9-5.4},-0.9) {m0};
+  }
+  \draw[decorate,decoration={brace,mirror,amplitude=4pt}]
+    (-5.4-1.5*0.9+0.45,-1.25) -- (-5.4+1.5*0.9+0.45,-1.25)
+    node[midway,below=5pt,font=\tiny,align=center]{Low mantissa\\column $\mathbf{b}^{(0)}$\\310};
+
+  % Column 1: all m1
+  \foreach \i in {0,1,2,3} {
+    \node[mM] at ({(\i-1.5)*0.9-1.2},-0.9) {m1};
+  }
+  \draw[decorate,decoration={brace,mirror,amplitude=4pt}]
+    (-1.2-1.5*0.9+0.45,-1.25) -- (-1.2+1.5*0.9+0.45,-1.25)
+    node[midway,below=5pt,font=\tiny,align=center]{Mid mantissa\\column $\mathbf{b}^{(1)}$\\312};
+
+  % Column 2: all m2
+  \foreach \i in {0,1,2,3} {
+    \node[mH] at ({(\i-1.5)*0.9+3.0},-0.9) {m2};
+  }
+  \draw[decorate,decoration={brace,mirror,amplitude=4pt}]
+    (3.0-1.5*0.9+0.45,-1.25) -- (3.0+1.5*0.9+0.45,-1.25)
+    node[midway,below=5pt,font=\tiny,align=center]{High mantissa\\column $\mathbf{b}^{(2)}$\\314};
+
+  % Column 3: all e+s
+  \foreach \i in {0,1,2,3} {
+    \node[es] at ({(\i-1.5)*0.9+7.2},-0.9) {e+s};
+  }
+  \draw[decorate,decoration={brace,mirror,amplitude=4pt}]
+    (7.2-1.5*0.9+0.45,-1.25) -- (7.2+1.5*0.9+0.45,-1.25)
+    node[midway,below=5pt,font=\tiny,align=center]{Exp+Sign\\column $\mathbf{b}^{(3)}$\\316};
+
+  % Masking Unit
+  \node[draw=black, dashed, thick, rounded corners=3pt, fill=white, inner sep=4pt, below=1.0cm of m0_0] (mask_unit) {Vector Masking Unit 318};
+  \draw[arr, dashed] (m0_0.south) -- (mask_unit);
+  \node[draw=black, double, fill=white, inner sep=4pt, below=0.6cm of mask_unit] (zero_plane) {Zeroed/Masked Low-Mantissa Plane 320};
+  \draw[arr] (mask_unit) -- (zero_plane);
+
+\end{tikzpicture}
+\vspace*{\fill}
+\caption*{FIG. 3}
+\end{figure}
+
+\clearpage
+
+% ---- FIG 4 ----
+\begin{figure}[p]
+\centering
+\vspace*{\fill}
+\begin{tikzpicture}
+\begin{axis}[
+    ybar,
+    area legend, % Ensure legend shows solid color boxes (removes double borders)
+    width=13cm, height=6.5cm,
+    bar width=0.55cm,
+    ylabel={Shannon Entropy (bits/byte) 402},
+    xlabel={Byte-Planes 404},
+    symbolic x coords={{m0 (low)}, m1, m2, {e+s (high)}, Interleaved},
+    xtick=data,
+    xticklabel style={font=\small},
+    ymin=0, ymax=9,
+    ytick={0,1,2,3,4,5,6,7,8},
+    grid=major,
+    grid style={gray!20},
+    legend style={at={(0.5,-0.32)},anchor=north,font=\small,legend cell align=left},
+    title={\textbf{Shannon Entropy of Individual Byte-Planes 400}},
+    title style={font=\bfseries\small},
+    axis background/.style={fill=white},
+    enlarge x limits=0.15,
+  ]
+
+  \addplot[fill=lightgray!60, draw=black]
+    coordinates {({m0 (low)},5.5) (m1,4.8) (m2,3.5) ({e+s (high)},3.0) (Interleaved,8.0)};
+  \addplot[fill=white, postaction={pattern=north east lines}, draw=black]
+    coordinates {({m0 (low)},8.0) (m1,8.0) (m2,8.0) ({e+s (high)},8.0) (Interleaved,8.0)};
+
+  \legend{After Transposition 402, Before Transposition 404}
+\end{axis}
+\end{tikzpicture}
+\vspace*{\fill}
+\caption*{FIG. 4}
+\end{figure}
+
+\clearpage
+
+% ---- FIG 5 ----
+\begin{figure}[p]
+\centering
+\vspace*{\fill}
+\begin{tikzpicture}[
+    node distance=0.5cm,
+    box/.style={rounded corners=4pt, draw=black, thick, minimum width=5cm, minimum height=0.7cm,
+                text centered, align=center, font=\small, inner sep=4pt, fill=white},
+    proc/.style={box},
+    lock/.style={box, fill=lightgray!30},
+    skip/.style={box, dashed, fill=lightgray!10},
+    arr/.style={-{Stealth[length=5pt]}, thick, color=black},
+  ]
+  \node[proc] (in) {Transposed Byte Stream\\502};
+  \node[proc, below=of in] (detect) {Pipeline flag: \texttt{is\_transposed=true}\\504};
+  \node[lock, below=of detect] (lock) {ZStandard level lock to Level 1\\506};
+  \node[skip, below=of lock] (skip) {Bypassed sliding-window\\dictionary search\\508};
+  \node[proc, below=of skip] (lz) {Hash-match only (O(1))\\510};
+  \node[proc, below=of lz] (out) {Huffman/ANS coding stage\\512};
+
+  \draw[arr] (in) -- (detect);
+  \draw[arr] (detect) -- (lock);
+  \draw[arr] (lock) -- (skip);
+  \draw[arr] (skip) -- (lz);
+  \draw[arr] (lz) -- (out);
+
+\end{tikzpicture}
+\vspace*{\fill}
+\caption*{FIG. 5}
+\end{figure}
+
+\clearpage
+
+% ---- FIG 6 ----
+\begin{figure}[p]
+\centering
+\vspace*{\fill}
+\begin{tikzpicture}
+\begin{axis}[
+    width=12cm, height=6.5cm,
+    xlabel={Matched PPM Order $k^*$ 604},
+    ylabel={Ensemble Confidence $c$ 602},
+    xmin=0, xmax=16,
+    ymin=0.45, ymax=1.02,
+    xtick={0,2,4,6,8,10,12,14,16},
+    ytick={0.5,0.6,0.7,0.8,0.9,1.0},
+    yticklabels={0.5,0.6,0.7,0.8,0.9,1.0},
+    grid=major, grid style={gray!20},
+    title={\textbf{Confidence Weight Scaling Curve 600}},
+    title style={font=\bfseries\small},
+  ]
+  \addplot[thick, color=black, domain=0:16, samples=17]
+    {min(0.9999, 0.50 + x/16*0.50)};
+  \addplot[only marks, mark=*, mark size=2pt, color=black]
+    coordinates {(0,0.5)(4,0.625)(8,0.75)(12,0.875)(16,0.9999)};
+  \node[font=\scriptsize, color=black] at (axis cs: 8, 0.78) {Scaling curve 606};
+  \node[font=\scriptsize, color=black, anchor=west] at (axis cs: 0.5, 0.53) {Min confidence 608};
+  \node[font=\scriptsize, color=black, anchor=east] at (axis cs: 15.5, 0.96) {Max confidence 610};
+\end{axis}
+\end{tikzpicture}
+\vspace*{\fill}
+\caption*{FIG. 6}
+\end{figure}
+
+\clearpage
+
+% ---- FIG 7 ----
+\begin{figure}[p]
+\centering
+\vspace*{\fill}
+\begin{tikzpicture}[
+    box/.style={rounded corners=4pt, draw=black, thick, minimum width=3.8cm, minimum height=0.8cm,
+                text centered, align=center, font=\small, inner sep=4pt, fill=white},
+    store/.style={box, fill=lightgray!30},
+    proc/.style={box},
+    arr/.style={-{Stealth[length=5pt]}, thick, color=black},
+  ]
+  \node[proc] (base) {Base Prediction $P_{\text{blend}}$\\702};
+  \node[store, below=0.5cm of base] (table) {Correction Table $T[\text{ctx}]$\\704};
+  \node[proc, below=0.5cm of table] (add) {Adapted Probability $P_{\text{adapted}}$\\706};
+  \node[proc, below=0.5cm of add] (range) {Range Coder\\708};
+  
+  % Positioned right column further right and split texts to prevent overlap
+  \node[proc, right=2.2cm of range] (actual) {Actual observed\\byte $x^*$\\710};
+  \node[proc, above=0.5cm of actual] (error) {Error calculation\\$\mathbf{1}[x^*] - P_{\text{adapted}}$\\712};
+  \node[proc, above=0.5cm of error] (update) {Logit Update\\$\delta_h \mathrel{+}= \eta \cdot \text{error}$\\714};
+
+  \draw[arr] (base) -- (table);
+  \draw[arr] (table) -- (add);
+  \draw[arr] (add) -- (range);
+  \draw[arr, dashed] (actual) -- (error);
+  \draw[arr, dashed] (error) -- (update);
+  \draw[arr, dashed] (update.west) -- (table.east);
+
+\end{tikzpicture}
+\vspace*{\fill}
+\caption*{FIG. 7}
+\end{figure}
+
+\end{document}

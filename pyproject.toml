@@ -7,7 +7,7 @@ name = "middleout-lattice"
 version = "0.2.0"
 description = "Neural compression for model files, tensor archives, and arbitrary data"
 readme = "README.md"
-license = {text = "MIT"}
+license = {text = "Proprietary — All Rights Reserved"}
 requires-python = ">=3.10"
 authors = [
     {name = "MiddleOut Lattice Contributors"}
@@ -15,7 +15,7 @@ authors = [
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
+    "License :: Other/Proprietary License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",

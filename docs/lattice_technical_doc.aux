@@ -1,0 +1,90 @@
+\relax 
+\providecommand\hyper@newdestlabel[2]{}
+\providecommand\HyField@AuxAddToFields[1]{}
+\providecommand\HyField@AuxAddToCoFields[2]{}
+\@writefile{toc}{\contentsline {chapter}{\numberline {1}Introduction \& Overview}{4}{chapter.1}\protected@file@percent }
+\@writefile{lof}{\addvspace {10\p@ }}
+\@writefile{lot}{\addvspace {10\p@ }}
+\@writefile{toc}{\contentsline {section}{\numberline {1.1}What is Middleout-Lattice?}{4}{section.1.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {1.2}Design Philosophy}{4}{section.1.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {1.3}Pipeline at a Glance}{5}{section.1.3}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {1.1}{\ignorespaces Middleout-Lattice compression pipeline. Tensor data (model weights) takes the SIMD path; general data takes the entropy coding path.}}{5}{figure.caption.2}\protected@file@percent }
+\providecommand*\caption@xref[2]{\@setref\relax\@undefined{#1}}
+\newlabel{fig:pipeline}{{1.1}{5}{Middleout-Lattice compression pipeline. Tensor data (model weights) takes the SIMD path; general data takes the entropy coding path}{figure.caption.2}{}}
+\@writefile{toc}{\contentsline {chapter}{\numberline {2}Core Algorithms}{6}{chapter.2}\protected@file@percent }
+\@writefile{lof}{\addvspace {10\p@ }}
+\@writefile{lot}{\addvspace {10\p@ }}
+\@writefile{toc}{\contentsline {section}{\numberline {2.1}Algorithm 1: ZIP-Aware Container Analysis}{6}{section.2.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.1.1}Motivation}{6}{subsection.2.1.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.1.2}ZIP Format Parsing}{6}{subsection.2.1.2}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {2.1}{\ignorespaces ZIP binary layout parsed by Lattice without loading PyTorch or Python pickle.}}{6}{figure.caption.3}\protected@file@percent }
+\newlabel{fig:zip}{{2.1}{6}{ZIP binary layout parsed by Lattice without loading PyTorch or Python pickle}{figure.caption.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.1.3}Classification Rules}{6}{subsection.2.1.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {2.2}Algorithm 2: SIMD Byte Transposition}{6}{section.2.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.2.1}The Core Insight}{7}{subsection.2.2.1}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {2.2}{\ignorespaces SIMD byte transposition converts interleaved float32 bytes (high entropy) into columnar groups (low entropy). The \texttt  {\_mm256\_shuffle\_epi8} instruction performs 32 bytes in a single cycle.}}{7}{figure.caption.4}\protected@file@percent }
+\newlabel{fig:transpose}{{2.2}{7}{SIMD byte transposition converts interleaved float32 bytes (high entropy) into columnar groups (low entropy). The \texttt {\_mm256\_shuffle\_epi8} instruction performs 32 bytes in a single cycle}{figure.caption.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.2.2}AVX2 Implementation}{7}{subsection.2.2.2}\protected@file@percent }
+\@writefile{lol}{\contentsline {lstlisting}{\numberline {2.1}{\ignorespaces Pre-computed AVX2 shuffle mask for float32 transposition (Patent Claim 2)}}{7}{lstlisting.2.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.2.3}Entropy Before and After}{8}{subsection.2.2.3}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {2.3}{\ignorespaces Shannon entropy per byte column before and after transposition on float32 neural network weights. The exp+sign column drops from 8.0 to 3.0 bits/byte.}}{8}{figure.caption.5}\protected@file@percent }
+\newlabel{fig:entropy}{{2.3}{8}{Shannon entropy per byte column before and after transposition on float32 neural network weights. The exp+sign column drops from 8.0 to 3.0 bits/byte}{figure.caption.5}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {2.3}Algorithm 3: Mantissa Masking (Virtually Lossless Mode)}{8}{section.2.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {2.4}Algorithm 4: Zero-Search Backend Level Lock}{9}{section.2.4}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {2.4}{\ignorespaces The Zero-Search Level Lock bypasses Zstd's expensive dictionary search when the data has been transposed. Compression ratio changes $<0.1\%$; CPU cycles drop $\sim 95\%$.}}{9}{figure.caption.6}\protected@file@percent }
+\newlabel{fig:levellock}{{2.4}{9}{The Zero-Search Level Lock bypasses Zstd's expensive dictionary search when the data has been transposed. Compression ratio changes $<0.1\%$; CPU cycles drop $\sim 95\%$}{figure.caption.6}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {2.5}Algorithm 5: Neural-Suffix Ensembled Entropy Coding}{9}{section.2.5}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.5.1}Order-16 PPM Suffix Tree}{9}{subsection.2.5.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.5.2}Confidence-Weighted Ensemble}{9}{subsection.2.5.2}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {2.5}{\ignorespaces Ensemble confidence as a function of matched PPM order. At order 16, confidence approaches 1.0 (trust PPM entirely). At order 0 (no match), confidence is 0.5 (equal mix).}}{10}{figure.caption.7}\protected@file@percent }
+\newlabel{fig:confidence}{{2.5}{10}{Ensemble confidence as a function of matched PPM order. At order 16, confidence approaches 1.0 (trust PPM entirely). At order 0 (no match), confidence is 0.5 (equal mix)}{figure.caption.7}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {2.6}Algorithm 6: Hebbian Online Logit Adaptation}{10}{section.2.6}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.6.1}Motivation}{10}{subsection.2.6.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.6.2}Update Rule}{10}{subsection.2.6.2}\protected@file@percent }
+\newlabel{eq:error}{{2.6}{10}{Update Rule}{equation.2.6}{}}
+\newlabel{eq:update}{{2.7}{10}{Update Rule}{equation.2.7}{}}
+\newlabel{eq:adapt}{{2.8}{10}{Update Rule}{equation.2.8}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {2.6}{\ignorespaces Hebbian online adaptation loop. Each byte updates the correction table for its context, requiring only 256 additions (no backpropagation).}}{10}{figure.caption.8}\protected@file@percent }
+\newlabel{fig:hebbian}{{2.6}{10}{Hebbian online adaptation loop. Each byte updates the correction table for its context, requiring only 256 additions (no backpropagation)}{figure.caption.8}{}}
+\@writefile{toc}{\contentsline {chapter}{\numberline {3}Archive Format Specification}{11}{chapter.3}\protected@file@percent }
+\@writefile{lof}{\addvspace {10\p@ }}
+\@writefile{lot}{\addvspace {10\p@ }}
+\@writefile{toc}{\contentsline {section}{\numberline {3.1}Binary Layout}{11}{section.3.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {3.2}Varint Encoding}{11}{section.3.2}\protected@file@percent }
+\@writefile{lol}{\contentsline {lstlisting}{\numberline {3.1}{\ignorespaces Varint encode/decode}}{11}{lstlisting.3.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {chapter}{\numberline {4}Benchmark Results}{12}{chapter.4}\protected@file@percent }
+\@writefile{lof}{\addvspace {10\p@ }}
+\@writefile{lot}{\addvspace {10\p@ }}
+\@writefile{toc}{\contentsline {section}{\numberline {4.1}Test Configuration}{12}{section.4.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {4.2}Per-File Results}{12}{section.4.2}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {4.1}{\ignorespaces Compression ratio comparison across all 13 test files. Bold = best ratio. All Lattice results verified lossless.}}{12}{table.caption.9}\protected@file@percent }
+\newlabel{tab:results}{{4.1}{12}{Compression ratio comparison across all 13 test files. Bold = best ratio. All Lattice results verified lossless}{table.caption.9}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {4.3}Aggregate Ratio Chart}{13}{section.4.3}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {4.1}{\ignorespaces Overall compression ratio. Lattice beats Zstd-22 by 7.1\% and Brotli-11 by 5.1\%.}}{13}{figure.caption.10}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {4.4}Speed on Model Weights (Key Use Case)}{13}{section.4.4}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {4.2}{\ignorespaces Lattice is 2.9--5.3$\times $ faster than Zstd-22 and 68--95$\times $ faster than Brotli-11 on model weights, due to the Zero-Search Level Lock optimization.}}{13}{figure.caption.11}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {4.5}Losslessness Verification}{13}{section.4.5}\protected@file@percent }
+\@writefile{toc}{\contentsline {chapter}{\numberline {5}C++ Engine Architecture}{14}{chapter.5}\protected@file@percent }
+\@writefile{lof}{\addvspace {10\p@ }}
+\@writefile{lot}{\addvspace {10\p@ }}
+\@writefile{toc}{\contentsline {section}{\numberline {5.1}Class Hierarchy}{14}{section.5.1}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {5.1}{\ignorespaces C++ class hierarchy of the Lattice engine. \texttt  {LatticeEngine} owns all sub-components.}}{14}{figure.caption.12}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {5.2}Build System}{14}{section.5.2}\protected@file@percent }
+\@writefile{lol}{\contentsline {lstlisting}{\numberline {5.1}{\ignorespaces CMake build — AVX2 flags and zstd integration}}{14}{lstlisting.5.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {5.3}CLI Usage}{14}{section.5.3}\protected@file@percent }
+\@writefile{lol}{\contentsline {lstlisting}{\numberline {5.2}{\ignorespaces Lattice CLI — JSON output for Electron integration}}{14}{lstlisting.5.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {chapter}{\numberline {6}Patent Claims Summary}{16}{chapter.6}\protected@file@percent }
+\@writefile{lof}{\addvspace {10\p@ }}
+\@writefile{lot}{\addvspace {10\p@ }}
+\@writefile{toc}{\contentsline {chapter}{\numberline {7}Distribution \& Deployment}{17}{chapter.7}\protected@file@percent }
+\@writefile{lof}{\addvspace {10\p@ }}
+\@writefile{lot}{\addvspace {10\p@ }}
+\@writefile{toc}{\contentsline {section}{\numberline {7.1}Distributable Package}{17}{section.7.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {7.2}Building the C++ Engine}{17}{section.7.2}\protected@file@percent }
+\@writefile{lol}{\contentsline {lstlisting}{\numberline {7.1}{\ignorespaces Build instructions (Windows + Linux)}}{17}{lstlisting.7.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {chapter}{\numberline {A}Performance Data Tables}{18}{chapter.A}\protected@file@percent }
+\@writefile{lof}{\addvspace {10\p@ }}
+\@writefile{lot}{\addvspace {10\p@ }}
+\@writefile{toc}{\contentsline {section}{\numberline {A.1}Full Raw Results}{18}{section.A.1}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {A.1}{\ignorespaces Full benchmark results including timing and speed.}}{18}{table.caption.13}\protected@file@percent }
+\gdef \@abspage@last{18}

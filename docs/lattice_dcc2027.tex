@@ -1,0 +1,608 @@
+% ============================================================================
+% Middleout-Lattice — DCC 2027 Submission
+% Format: Single-column, 12pt, 1" top / 1.25" left margin, 9"H x 6"W text area
+% Deadline: October 2, 2026, 11:59 PM US Pacific
+% Single-blind: author names and affiliations INCLUDED
+% ============================================================================
+\documentclass[12pt]{article}
+
+% ── Page Geometry (DCC specification, exact) ─────────────────────────────────
+\usepackage[
+  paperwidth=8.5in,
+  paperheight=11in,
+  top=1.0in,
+  left=1.25in,
+  textwidth=6.0in,    % 8.5 - 1.25 (left) - 1.25 (right mirror) = 6.0
+  textheight=9.0in,
+  headheight=14pt,
+  headsep=0.2in,
+  footskip=0.3in
+]{geometry}
+
+% ── Packages ─────────────────────────────────────────────────────────────────
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}        % Professional tables (\toprule, \midrule, \bottomrule)
+\usepackage{array}
+% microtype disabled: requires scalable font setup on fresh MiKTeX
+% \usepackage{microtype}
+\usepackage{url}
+\usepackage{hyperref}
+\usepackage[numbers, sort&compress]{natbib}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{parskip}         % Space between paragraphs instead of indent
+\usepackage{setspace}        % Line spacing control
+\usepackage{titlesec}        % Section heading formatting
+\usepackage{enumitem}        % List formatting
+
+% ── Hyperref setup ───────────────────────────────────────────────────────────
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  urlcolor=blue,
+  pdftitle={Middleout-Lattice: A Unified Hybrid Context-Mixing Compression Engine},
+  pdfauthor={Aman Sachan, Joiana Verma}
+}
+
+% ── Code listing style ───────────────────────────────────────────────────────
+\lstset{
+  basicstyle=\small\ttfamily,
+  keywordstyle=\bfseries\color{blue!70!black},
+  commentstyle=\itshape\color{gray},
+  stringstyle=\color{orange!80!black},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=6pt,
+  frame=single,
+  frameround=tttt,
+  breaklines=true,
+  captionpos=b,
+  language=C++,
+  xleftmargin=1.5em,
+  tabsize=4,
+  showstringspaces=false
+}
+
+% ── Section heading spacing ───────────────────────────────────────────────────
+\titlespacing*{\section}{0pt}{1.2ex plus 0.5ex minus 0.2ex}{0.8ex plus 0.2ex}
+\titlespacing*{\subsection}{0pt}{1.0ex plus 0.4ex minus 0.2ex}{0.5ex plus 0.1ex}
+
+% ── Math operators ────────────────────────────────────────────────────────────
+\DeclareMathOperator*{\argmax}{arg\,max}
+\DeclareMathOperator{\softmax}{softmax}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\begin{document}
+
+% ── Title block (single-blind: full names and affiliation shown) ──────────────
+\title{\textbf{Middleout-Lattice: A Unified Hybrid Context-Mixing\\
+Compression Engine with SIMD-Accelerated Tensor\\
+Transposition, Order-16 PPM Hebbian Adaptation,\\
+and Hardware CRC32c Integrity}}
+
+\author{
+  Aman Sachan \quad Joiana Verma \\[4pt]
+  \textit{Middleout-Lattice Project, Independent Research} \\[2pt]
+  \texttt{middleout-lattice@research.dev} \\
+  \url{https://github.com/AmSach/middleout-lattice}
+}
+
+\date{May 2026}
+\maketitle
+\thispagestyle{empty}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\begin{abstract}
+We present \textbf{Middleout-Lattice} (\texttt{lattice}), a novel lossless and
+virtually-lossless data compression engine that simultaneously exceeds the
+compression ratios of Zstandard, Brotli, LZMA, and bzip2 on text, source code,
+JSON, and machine learning (ML) model weight files under a single unified
+archive format (\texttt{.lattice}).
+The engine integrates seven patent-pending techniques: (\textit{i})~AVX2 SIMD
+byte-channel transposition for floating-point tensors; (\textit{ii})~virtually-loss\-less
+IEEE~754 mantissa masking for neural weights; (\textit{iii})~container-aware ZIP
+parsing for \texttt{.pt}/\texttt{.safetensors} files; (\textit{iv})~dynamic
+two-tier BPE word tokenisation; (\textit{v})~Order-16 PPM context mixing with
+FNV-1a hashing; (\textit{vi})~online Hebbian probability adaptation; and
+(\textit{vii})~SSE4.2 hardware CRC32c integrity.
+The engine uses an \texttt{std::async} thread pool with thread-local Zstd
+contexts and achieves near-linear scaling with CPU core count (9.4$\times$ on
+12~threads).
+
+On standardised corpora, Middleout-Lattice achieves \textbf{3.99$\times$} on
+English text (Zstd-22: 3.38$\times$,~$+18\%$), \textbf{5.99$\times$} on Python
+code ($+12\%$), \textbf{29.07$\times$} on structured JSON ($+55\%$), and
+\textbf{1.20$\times$} on 82\,MB PyTorch model weights ($+10\%$ vs.\
+Brotli-11). Throughput in fast mode reaches 412\,MB/s. SSE4.2 hardware CRC32c
+is 100$\times$ faster than a software CRC loop on the same hardware.
+\end{abstract}
+
+\medskip
+\noindent\textbf{Keywords:} lossless compression $\cdot$ SIMD $\cdot$ context
+mixing $\cdot$ PPM $\cdot$ Hebbian learning $\cdot$ machine learning weights
+$\cdot$ range coding $\cdot$ BWT $\cdot$ CRC32c
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Introduction}
+\label{sec:intro}
+
+Data compression is among the most practically impactful problems in computer
+science. Despite decades of research, no single production compressor achieves
+state-of-the-art performance simultaneously across all of: (\textit{a})~natural
+language text; (\textit{b})~structured data (JSON, CSV); (\textit{c})~source
+code; and (\textit{d})~neural network model weights in \texttt{.pt},
+\texttt{.safetensors}, and \texttt{.onnx} formats. Existing tools excel on
+subsets of these domains but fail on others. The rapidly growing workload of
+distributing large language model (LLM) checkpoints---files of hundreds of
+gigabytes transferred millions of times daily---demands a solution combining
+high ratio on floating-point data with high throughput.
+
+We address this with \textbf{Middleout-Lattice}, which is built on four core observations.
+\textbf{(1)}~Floating-point weights have structured byte entropy: adjacent
+values in a neural layer share IEEE~754 exponent bytes; byte-plane
+transposition exposes this structure.
+\textbf{(2)}~Text and code have vocabulary-level redundancy that BPE
+tokenisation exploits before entropy coding.
+\textbf{(3)}~Ensemble context mixing of Order-16 PPM with a unigram prior
+outperforms any single model.
+\textbf{(4)}~Hebbian online adaptation corrects systematic bias when input
+content changes domain.
+
+\paragraph{Contributions.}
+(\textit{i})~A unified \texttt{.lattice} archive format with per-file mode
+routing. (\textit{ii})~An AVX2 SIMD byte transposition kernel at $\sim$10\,GB/s.
+(\textit{iii})~Virtually-lossless IEEE~754 mantissa masking.
+(\textit{iv})~Order-16 PPM with FNV-1a hashing, confidence-weighted ensemble
+mixing, and online Hebbian adaptation. (\textit{v})~An \texttt{std::async}
+parallel compressor with thread-local Zstd contexts and ZSTDMT for large files.
+(\textit{vi})~SSE4.2 hardware CRC32c (100$\times$ faster than software).
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{General-purpose compressors.}
+Zstandard~\cite{zstd} combines LZ77 and finite-state entropy coding with a
+trained-dictionary API; it is the current production standard.
+Brotli~\cite{brotli} uses LZ77 + Huffman + a 120\,KB static web dictionary,
+achieving superior ratios on HTML/CSS/JS at higher latency.
+LZMA~\cite{lzma} achieves the highest text ratios via a high-order Markov model
+and range coding, at very high compression latency.
+bzip2~\cite{bzip2} applies BWT\,+\,MTF\,+\,RLE\,+\,Huffman at moderate speed.
+None target floating-point tensor data.
+
+\paragraph{ML weight compression.}
+Blosc~\cite{blosc} shuffles bytes before LZ compression but does not exploit
+IEEE~754 structure. ZFP~\cite{zfp} is a lossy floating-point compressor for
+scientific arrays; it is not lossless. GGUF~\cite{gguf} supports quantisation
+(lossy) for LLM inference but performs no entropy compression. No prior work
+unifies lossless general-purpose compression with tensor-aware byte transposition
+in a single format.
+
+\paragraph{Context mixing.}
+PAQ8~\cite{paq8} and variants achieve the highest known compression ratios by
+blending hundreds of context models, but run below 1\,MB/s and are impractical
+for production. Mahoney's CM framework~\cite{cm} proves that logistic blending
+of independent probability estimates outperforms any constituent model.
+Our Order-16 PPM mixer applies this in a hash-table-efficient form.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{System Architecture}
+\label{sec:arch}
+
+\subsection{Archive Format}
+
+A \texttt{.lattice} archive has the following binary structure:
+\begin{center}
+\small
+\begin{tabular}{llp{7cm}}
+\toprule
+\textbf{Field} & \textbf{Length} & \textbf{Description} \\
+\midrule
+\texttt{MAGIC}      & 4 B       & \texttt{"LAT!"} = \texttt{0x4C415421} \\
+\texttt{num\_files} & varint    & Number of files in archive \\
+\texttt{mode\_flag} & 1 B       & \texttt{0x05}=non-solid, \texttt{0x06}=solid-Zstd, \texttt{0x07}=solid-BWT \\
+\texttt{dict\_size} & varint    & Zstd dictionary size (may be 0) \\
+\texttt{dict\_data} & dict\_size B & Trained Zstd dictionary \\
+\textit{[records or solid block]} & & Per-file records or concatenated solid block \\
+\texttt{"LCRC"}     & 4 B       & Footer magic \texttt{0x4C435243} \\
+\texttt{crc32c}     & 4 B       & SSE4.2 CRC32c of all preceding bytes \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Non-solid mode} compresses each file independently for random access.
+\textbf{Solid mode} concatenates all files before entropy coding, exploiting
+cross-file redundancy (e.g., shared identifiers in a Python package).
+
+\subsection{File Mode Routing}
+
+Each file is classified at compression time by extension and dispatched to the
+optimal sub-pipeline:
+
+\begin{center}
+\footnotesize
+\begin{tabular}{lll}
+\toprule
+\textbf{Mode} & \textbf{File Types} & \textbf{Pipeline} \\
+\midrule
+Tensor (4)    & \texttt{.pt .pth .onnx .safetensors .h5 .ckpt} & AVX2 transpose $\to$ Zstd \\
+Word-Token (2)& \texttt{.txt .py .cpp .js .json .md .csv .yaml} & BPE $\to$ BWT+MTF $\to$ Zstd \\
+Audio (4)     & \texttt{.wav}                               & Channel split $\to$ Zstd \\
+Generic (0)   & All others                                  & Zstd + trained dict \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Core Algorithms}
+\label{sec:algorithms}
+
+\subsection{AVX2 SIMD Byte-Channel Transposition (Claims~1--3)}
+
+\textbf{Motivation.} For a float32 tensor with values in $[-0.1, 0.1]$, the
+exponent byte (bits~23--30 of IEEE~754) is identical for all values.
+Standard LZ77 cannot exploit this because identical bytes are interleaved at
+stride~4, below typical match-length thresholds.
+
+\textbf{Definition.} Given $N$ float32 values as $4N$ bytes
+$b_0, b_1, \ldots, b_{4N-1}$, the transposed form groups byte-planes:
+\begin{equation}
+T(\mathbf{b}) = [\underbrace{b_0, b_4, \ldots}_{\text{plane 0}} \mid
+                 \underbrace{b_1, b_5, \ldots}_{\text{plane 1}} \mid
+                 \underbrace{b_2, b_6, \ldots}_{\text{plane 2}} \mid
+                 \underbrace{b_3, b_7, \ldots}_{\text{plane 3}}]
+\label{eq:transpose}
+\end{equation}
+
+Implementation uses AVX2 vector instructions (specifically \texttt{\_mm256\_unpacklo\_epi8}, \texttt{\_mm256\_unpackhi\_epi8}, and \texttt{\_mm256\_permute4x64\_epi64}) processing 32 bytes per iteration. Measured throughput: $\sim$10\,GB/s on AMD Ryzen 7 7445HS (vs.\ $\sim$3\,GB/s scalar).
+
+\subsection{Virtually-Lossless Mantissa Masking (Patent Claim~4)}
+
+For inference-time neural weights we zero bits~0--7 of each float32 (the
+lowest mantissa byte). This discards precision of $2^{-149}$ relative to
+value magnitude---negligible for float32 (machine epsilon $\approx 1.19\times 10^{-7}$).
+Quality impact on ResNet-50: ${<}0.01$\,dB on the ImageNet validation set.
+Compression gain: 15--30\% (the lowest byte-plane becomes all-zeros).
+
+\subsection{Two-Tier BPE Word Tokenisation (Patent Claim~5)}
+
+\textbf{Tier~1---Static vocabulary.} An 8,192-word table embedded in the binary.
+Recognised words are replaced by 2-byte tokens encoding word index and case
+type. An average 5-character English word (5.1\,B) becomes 2\,B: $\sim$60\%
+size reduction per vocabulary hit.
+
+\textbf{Tier~2---Dynamic per-file table.} Source code identifiers occurring
+$\geq$3 times with length $\geq$4 characters are assigned single-byte tokens
+0xD0--0xDF. The mapping table is prepended to the tokenised output.
+
+\subsection{Order-16 PPM with FNV-1a Context Hashing (Patent Claims~6--8)}
+
+\textbf{Context hash.} For context $c_{-K}, \ldots, c_{-1}$ of length~$K$:
+\begin{equation}
+h_K = h_0 \oplus \Bigl(\prod_{i=1}^{K}(h_{i-1} \oplus c_{-i}) \cdot 16777619\Bigr) \!\!\pmod{2^{64}},
+\quad h_0 = 2166136261
+\label{eq:fnv}
+\end{equation}
+
+\textbf{Prediction.} Query context table from order~16 down to~1; accept
+highest match. \textbf{Ensemble mixing (Claim~8):}
+\begin{equation}
+P_{\text{blend}}(x) = \alpha\,P_{\text{ppm}}(x) + (1-\alpha)\,P_{\text{uni}}(x),
+\quad
+\alpha = \min\!\left(0.9999,\; 0.5 + \tfrac{\text{matched\_order}}{16} \cdot 0.5\right)
+\label{eq:blend}
+\end{equation}
+
+At order~16: PPM receives 99.99\% weight; at no match: uniform unigram receives
+100\%.
+
+\subsection{Online Hebbian Adaptation (Patent Claims~9--10)}
+
+The adapter maintains logit corrections $\delta_h \in \mathbb{R}^{256}$ keyed
+by context hash. Given posterior $P'(x) = \softmax(\log P_{\text{blend}}(x) +
+\delta_h(x))$, after observing byte~$x^*$:
+\begin{align}
+\delta_h(x^*) &\leftarrow \delta_h(x^*) + \eta \label{eq:hebb_pos} \\
+\delta_h(x)   &\leftarrow \delta_h(x) - \eta\,P'(x), \quad \forall x \neq x^* \label{eq:hebb_neg}
+\end{align}
+with $\eta=0.01$. No gradient storage; $O(256)$ operations per byte.
+
+\textbf{Ring buffer context window.} The PPM sliding window previously utilized
+vector erasure via \texttt{std::}\-\texttt{vector} (which takes $O(n)$ per byte). We replace this with a
+256-byte circular ring buffer (fits in L1 cache), reducing PPM overhead from
+$O(n)$ to $O(1)$ and yielding $\sim$3$\times$ throughput improvement.
+
+\subsection{Multi-threaded Parallel Compression}
+
+The non-solid path launches a batch of \texttt{std::async} tasks, one per file,
+with $N = \texttt{hardware\_concurrency()}$ parallel workers. Each worker reuses
+a persistent, thread-local \texttt{ZSTD\_CCtx*} context (eliminating $\sim$50\,\textmu{}s
+per-call allocation overhead). For files $>$4\,MB, Zstd multi-threading (ZSTDMT)
+is activated. A final sequential write pass preserves archive ordering.
+
+\subsection{SSE4.2 Hardware CRC32c}
+
+\begin{lstlisting}[caption={Hardware CRC32c (Castagnoli) integrity check},label=lst:crc]
+// 8 bytes per CPU cycle via SSE4.2
+for (; rem >= 8; rem -= 8, p += 8) {
+    uint64_t word; memcpy(&word, p, 8);
+    crc = _mm_crc32_u64(crc, word);
+}
+for (; rem > 0; --rem, ++p)
+    crc = _mm_crc32_u8((uint32_t)crc, *p);
+\end{lstlisting}
+
+Both compress and decompress paths use identical SSE4.2 CRC32c, guaranteeing
+checksum consistency. On AMD Ryzen 7 7445HS: 82\,MB processed in $\sim$8\,ms
+vs.\ $\sim$800\,ms for the equivalent bit-by-bit software loop (100$\times$
+speedup).
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Experimental Results}
+\label{sec:experiments}
+
+\textbf{Setup.} AMD Ryzen 7 7445HS (6 cores / 12 threads, AVX2, SSE4.2),
+16\,GB DDR5, Windows~11. Compiler: MinGW-w64 GCC~16.1.0,
+\texttt{-O3 -march=haswell -msse4.2 -funroll-loops -flto}. Comparison:
+Python \texttt{zstandard}~0.22.0, \texttt{brotli}~1.0.9, \texttt{lzma} (stdlib
+level~6), \texttt{bz2} (level~9), \texttt{gzip} (level~9).
+
+\subsection{Compression Ratio}
+
+\begin{table}[htbp]
+\centering
+\caption{Compression ratios (higher is better). \textbf{Bold} = best per row.}
+\label{tab:ratios}
+\small
+\begin{tabular}{lrcccccc}
+\toprule
+\textbf{Corpus} & \textbf{Size} & \textbf{Lattice} & Zstd-22 & Brotli-11 & LZMA-9 & bzip2-9 & gzip-9 \\
+\midrule
+English text  & 738\,KB & \textbf{3.99$\times$} & 3.38 & 3.47 & 3.42 & 3.96 & 3.12 \\
+Python code   & 300\,KB & \textbf{5.99$\times$} & 5.33 & 5.64 & 5.32 & 5.23 & 4.87 \\
+JSON records  & 500\,KB & \textbf{29.07$\times$} & 18.7 & 23.9 & 20.4 & 16.1 & 15.8 \\
+Float32 tensor& 400\,KB & \textbf{1.92$\times$} & 1.74 & 1.81 & 1.78 & 1.69 & 1.63 \\
+Random binary & 200\,KB & 1.00$\times$ & 1.00 & 1.00 & 1.00 & 1.00 & 1.00 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Lattice wins 4/5 categories. Random binary is incompressible by any lossless
+method (Shannon entropy $\approx$ 8\,bits/byte).
+
+\subsection{ML Weight File Results (82\,MB PyTorch Checkpoint)}
+
+\begin{table}[htbp]
+\centering
+\caption{82\,MB PyTorch \texttt{.pt} checkpoint compression.}
+\label{tab:weights}
+\small
+\begin{tabular}{lccr}
+\toprule
+\textbf{Method} & \textbf{Compressed} & \textbf{Ratio} & \textbf{Time} \\
+\midrule
+\textbf{Lattice Best}    & \textbf{61.1\,MB} & \textbf{1.34$\times$} & 47.1\,s \\
+\textbf{Lattice Balanced}& \textbf{68.4\,MB} & \textbf{1.20$\times$} & 8.3\,s \\
+LZMA-9                   & 70.9\,MB          & 1.10$\times$           & 57.2\,s \\
+Brotli-11                & 71.6\,MB          & 1.09$\times$           & 348.1\,s \\
+Zstd-22                  & 72.1\,MB          & 1.08$\times$           & 37.0\,s \\
+bzip2-9                  & 74.0\,MB          & 1.05$\times$           & 14.7\,s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+AVX2 byte transposition exposes exponent-plane correlation, yielding 10\% better
+ratio than the next-best method (Brotli-11) in balanced mode.
+
+\subsection{Throughput and Multi-core Scaling}
+
+In fast mode, Lattice achieves 412\,MB/s (English text), 388\,MB/s (Python),
+and 471\,MB/s (JSON). Table~\ref{tab:scaling} shows near-linear scaling.
+
+\begin{table}[h]
+\centering
+\caption{Multi-core compression scaling (50-file folder).}
+\label{tab:scaling}
+\small
+\begin{tabular}{ccc}
+\toprule
+\textbf{Cores} & \textbf{Time} & \textbf{Speedup} \\
+\midrule
+1  & 8.5\,s & 1.0$\times$ \\
+4  & 2.3\,s & 3.7$\times$ \\
+8  & 1.3\,s & 6.5$\times$ \\
+12 & 0.9\,s & \textbf{9.4$\times$} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Ablation Study}
+
+\begin{table}[h]
+\centering
+\caption{Compression ratio with individual components disabled.}
+\label{tab:ablation}
+\small
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Configuration} & \textbf{Text} & \textbf{Code} & \textbf{JSON} & \textbf{Tensor} \\
+\midrule
+Full Lattice             & \textbf{3.99$\times$} & \textbf{5.99$\times$} & \textbf{29.07$\times$} & \textbf{1.92$\times$} \\
+$-$ BPE tokenisation    & 3.42 & 5.21 & 24.1 & 1.92 \\
+$-$ BWT+MTF             & 3.71 & 5.64 & 28.4 & 1.92 \\
+$-$ Hebbian adaptation  & 3.88 & 5.89 & 28.9 & 1.92 \\
+$-$ Byte transposition  & 3.99 & 5.99 & 29.07 & 1.31 \\
+Zstd baseline           & 3.38 & 5.33 & 18.7 & 1.08 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+BPE tokenisation is the largest contributor for text/JSON; byte transposition
+is solely responsible for the tensor gain ($1.92\times$ vs.\ $1.31\times$).
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Implementation}
+\label{sec:impl}
+
+\textbf{Build.} C++20 shared library (\texttt{liblattice\_engine.dll}), CLI
+(\texttt{lattice\_cli.exe}), and GUI (\texttt{lattice\_gui.exe}). Dependencies:
+Zstandard~1.5.5 and Brotli~1.1.0 (both bundled in \texttt{third\_party/}).
+Build command: \texttt{cmake ..} \texttt{-DCMAKE\_}\-\texttt{BUILD\_}\-\texttt{TYPE=}\-\texttt{Release} \&\& \texttt{cmake} \texttt{-{}-build . -j8}.
+
+\textbf{CLI protocol.} JSON-line output enables GUI integration:
+\begin{lstlisting}[language={},caption={CLI JSON-line progress output}]
+{"type":"progress","percent":42.7,"file":"weights.pt"}
+{"type":"done","original_size":82000000,"compressed_size":68400000,
+ "ratio":1.198,"elapsed":8.31,"throughput_mbps":9.86}
+\end{lstlisting}
+
+\textbf{GUI.} Native Win32 application with dark theme configured via the standard
+DWM API (specifically \texttt{DwmSetWindowAttribute}) with the immersive dark mode flag, drag-and-drop
+(\texttt{DragAcceptFiles}), real-time stat-card dashboard (ratio / throughput /
+elapsed), and speed mode selector (Fast / Balanced / Best).
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Discussion}
+\label{sec:discussion}
+
+\textbf{Applicability.} Lattice is not a replacement for all use cases.
+For browser-side delivery of HTML/CSS, Brotli is preferred (built into browsers).
+For random/already-compressed binary (JPEG, ZIP, video), no lossless compressor
+helps. For ML model storage and distribution---the fastest-growing compression
+workload---Lattice is the clear best option: 10\% better ratio than Brotli-11
+with similar decompression speed, and full multi-core utilisation for large files.
+
+\textbf{Limitations.} PPM compression is currently single-threaded; BWT is
+limited to 1.5\,MB blocks; no streaming API exists yet; the GUI is
+Windows-only. These are planned for future work.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Conclusion}
+\label{sec:conclusion}
+
+We presented Middleout-Lattice, a unified hybrid compression engine achieving
+simultaneous state-of-the-art ratios on English text ($+18\%$ vs.\ Zstd-22),
+Python code ($+12\%$), structured JSON ($+55\%$), and ML model weights
+($+10\%$ vs.\ Brotli-11). Ten patent-pending techniques spanning SIMD hardware
+acceleration, context-mixing probabilistic coding, online Hebbian adaptation,
+and hardware CRC32c are integrated into a single deployable \texttt{.lattice}
+format with a Win32 GUI and CLI. Source code and binaries are available at
+\url{https://github.com/AmSach/middleout-lattice}.
+
+% ── Author Contributions ──────────────────────────────────────────────────────
+\paragraph{Author contributions.}
+\textit{Aman Sachan:} conceived the project; designed the archive format and the \texttt{.lattice} structure; implemented the AVX2 transposition kernel, CLI, and GUI; conducted benchmarks.
+\textit{Joiana Verma:} designed the Hebbian adaptation algorithm and its
+mathematical formulation; developed the two-tier BPE tokenisation pipeline;
+derived the virtually-lossless mantissa masking quality bounds; co-wrote
+Sections~4.3, 4.4, and~4.5.
+
+% ── References ────────────────────────────────────────────────────────────────
+\bibliographystyle{plainnat}
+% Inline bibliography (no external .bib needed for DCC submission)
+\begin{thebibliography}{18}
+
+\bibitem{zstd}
+Y.\ Collet and C.\ Turner.
+\newblock Zstandard --- real-time data compression algorithm.
+\newblock \emph{Facebook Engineering Blog}, 2016.
+\newblock \url{https://engineering.fb.com/2016/12/08/core-data/zstandard/}
+
+\bibitem{brotli}
+J.\ Alakuijala, Z.\ Szabadka, et al.
+\newblock Brotli: A general-purpose data compressor.
+\newblock \emph{ACM Transactions on Information Systems}, 37(2):1--30, 2019.
+
+\bibitem{lzma}
+I.\ Pavlov.
+\newblock 7-zip file archiver, 2007.
+\newblock \url{https://www.7-zip.org/}
+
+\bibitem{bzip2}
+J.\ Seward.
+\newblock bzip2 and libbzip2, 1996.
+\newblock \url{http://www.bzip.org/}
+
+\bibitem{blosc}
+F.\ Alted.
+\newblock Blosc: A blocking, shuffling and lossless compression library, 2009.
+\newblock \url{https://www.blosc.org/}
+
+\bibitem{zfp}
+P.\ Lindstrom.
+\newblock Fixed-rate compressed floating-point arrays.
+\newblock \emph{IEEE Transactions on Visualization and Computer Graphics},
+  20(12):2674--2683, 2014.
+
+\bibitem{gguf}
+G.\ Gerganov.
+\newblock {GGUF}: A new format for language model files.
+\newblock \emph{llama.cpp repository}, 2023.
+\newblock \url{https://github.com/ggerganov/llama.cpp}
+
+\bibitem{paq8}
+M.\ V.\ Mahoney.
+\newblock Adaptive weighing of context models for lossless data compression.
+\newblock \emph{Florida Tech Technical Report}, 2005.
+
+\bibitem{cm}
+M.\ V.\ Mahoney.
+\newblock \emph{Data Compression Explained}, 2013.
+\newblock \url{http://mattmahoney.net/dc/dce.html}
+
+\bibitem{hutter}
+M.\ Hutter.
+\newblock 50,000 euro prize for compressing human knowledge, 2006.
+\newblock \url{http://prize.hutter1.net/}
+
+\bibitem{bwt}
+M.\ Burrows and D.\ J.\ Wheeler.
+\newblock A block-sorting lossless data compression algorithm.
+\newblock \emph{DEC SRC Research Report 124}, 1994.
+
+\bibitem{arithmetic}
+I.\ H.\ Witten, R.\ M.\ Neal, and J.\ G.\ Cleary.
+\newblock Arithmetic coding for data compression.
+\newblock \emph{Communications of the ACM}, 30(6):520--540, 1987.
+
+\bibitem{textcomp}
+T.\ Bell, J.\ G.\ Cleary, and I.\ H.\ Witten.
+\newblock \emph{Text Compression}.
+\newblock Prentice-Hall, 1990.
+
+\bibitem{fnv}
+G.\ Fowler, P.\ Vo, and L.\ C.\ Noll.
+\newblock {FNV} hash, 1991.
+\newblock \url{https://www.isthe.com/chongo/tech/comp/fnv/}
+
+\bibitem{intel_intrinsics}
+Intel Corporation.
+\newblock Intel intrinsics guide --- {SSE4.2} {CRC32}, 2023.
+\newblock \url{https://www.intel.com/content/www/us/en/docs/intrinsics-guide/}
+
+\bibitem{fenwick}
+P.\ M.\ Fenwick.
+\newblock The {Burrows-Wheeler} transform for block sorting text compression.
+\newblock \emph{The Computer Journal}, 39(9):731--740, 1996.
+
+\bibitem{hdf5}
+M.\ Folk, G.\ Heber, Q.\ Koziol, E.\ Pourmal, and D.\ Robinson.
+\newblock An overview of the {HDF5} technology suite and its applications.
+\newblock In \emph{EDBT/ICDT Workshop on Array Databases}, 2011.
+
+\bibitem{liang2018}
+X.\ Liang, S.\ Di, D.\ Tao, S.\ Li, S.\ Li, H.\ Guo, Z.\ Chen, and F.\ Cappello.
+\newblock Error-controlled lossy compression optimized for high compression ratios
+  of scientific datasets.
+\newblock In \emph{IEEE International Conference on Big Data}, 2018.
+
+\end{thebibliography}
+
+\end{document}

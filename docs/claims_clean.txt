@@ -1,0 +1,145 @@
+a clamping and normalization unit 706 to output the adapted probability distribution
+Padapted = clip+norm(Pblend+T). The range coder 708 encodes the incoming symbol using
+Padapted. Once the actual observed byte x∗710 is processed, it is fed back through an
+error calculation block 712, which computes the prediction error vector as the difference
+between the one-hot symbol vector 1[x∗] and Padapted. A logit update block 714 applies a
+Hebbian update rule δh += η · error and updates the correction table 704 in-place. This
+local online feedback loop operates byte-by-byte without backpropagation, allowing the
+engine to dynamically adapt to local context variations.
+[0036] While the preferred embodiments of the present invention have been described
+with reference to specific hardware implementations (such as SIMD registers, CPUs, and
+ZStandard compression levels), it will be understood by those skilled in the art that
+the present invention is not limited thereto. The techniques described herein may be
+implemented on any computing device, including but not limited to central processing
+units (CPUs), graphics processing units (GPUs), tensor processing units (TPUs), field-
+programmable gate arrays (FPGAs), application-specific integrated circuits (ASICs), or
+microcontrollers. Furthermore, the term "container file" is not restricted to ZIP-based
+formats (like .pt or .safetensors) but encompasses any structured storage format, in-
+cluding HDF5, Parquet, Protocol Buffers, or serialized streams. The term "entropy coder"
+or "backend compressor" encompasses any lossless data compression algorithm, includ-
+ing but not limited to Huffman coding, Arithmetic coding, Range coding, Asymmetric
+Numeral Systems (ANS), Deflate, LZ4, or Brotli. The term "neural network weights"
+includes any multi-dimensional arrays of floating-point numbers (such as float64, float32,
+float16, bfloat16, or float8) or quantized integers. Accordingly, the described embodi-
+ments are illustrative and not restrictive, and the scope of the invention is defined solely
+by the claims.
+6. CLAIMS
+WHAT IS CLAIMED IS:
+1. A computer-implemented system for compressing structured data containers, the
+system comprising:
+9
+
+a memory storing instructions; and
+one or more processors configured to execute the instructions to:
+analyze a binary structure of an input data container by scanning the
+container to identify individual data streams contained within, without invoking
+external runtime environments or application-specific libraries;
+classify each identified stream as one of a numerical data stream, a text or
+source-code stream, or a generic data stream, based on path patterns, file extension
+patterns, or binary content signatures;
+route the numerical data stream to a transposition and entropy coding
+pipeline;
+route the text or source-code stream to a context-mixing entropy coding
+pipeline; and
+route any pre-compressed data stream to a passthrough storage path that
+bypasses entropy coding;
+wherein the streams are processed in parallel using a multi-threaded worker
+pool, each worker maintaining a persistent thread-local compression context that is
+reused across sequential file compressions without deallocation; and
+wherein the compressed outputs are assembled into a self-describing archive
+comprising a format version identifier, per-file metadata, and an integrity checksum
+footer.
+2. The system of claim 1, wherein the transposition and entropy coding pipeline for
+the numerical data stream comprises:
+loading a block of multi-byte numerical data into a vector register of the pro-
+cessor;
+transposing the byte layout of the block using a vector shuffle instruction with
+a pre-computed shuffle mask to group bytes of identical significance positions con-
+tiguously, thereby creating a plurality of homogenous byte-plane channels;
+applying a per-plane delta encoding filter to each byte-plane channel indepen-
+dently, wherein each byte bi within a byte-plane is replaced by (bi −bi−1) mod 256,
+thereby converting runs of correlated values into runs of near-zero values; and
+10
+
+routing the transposed and delta-encoded byte-plane channels to an entropy
+coder with its compression level locked to the lowest available setting to bypass dic-
+tionary search operations;
+wherein the multi-byte numerical data comprises data elements of 2, 3, or
+4 bytes in width, including at least one of: 32-bit or 16-bit floating-point neural
+network weights, 16-bit audio samples, or multi-byte pixel colour channels.
+3. The system of claim 2, wherein the transposition pipeline further comprises a virtually-
+lossless compression mode in which the byte-plane channel representing the lowest-
+significance mantissa bytes of floating-point values is set to zero using an in-register
+vector masking operation prior to entropy coding, thereby reducing the Shannon
+entropy of that channel to zero with negligible impact on numerical accuracy.
+4. The system of claim 1, wherein the processor is further configured to, for each
+classified stream, trial-compress the stream using a plurality of distinct compression
+backends, measure the compressed output size of each trial, and select the trial
+producing the smallest compressed output for inclusion in the archive, wherein the
+selection is performed independently per file or per concatenated solid block.
+5. A computer-implemented method for ensembled entropy coding of a symbol stream,
+the method comprising:
+maintaining a prediction table indexed up to a maximum context order M in a
+circular ring buffer, wherein context entries are indexed by a hash function applied
+to context bytes, and context window advancement comprises an O(1) modulo head
+pointer advance;
+for each symbol position, querying the prediction table from order M down to
+order 1 to determine the highest matching context order k∗and retrieving a first
+probability distribution PPPM;
+computing a confidence weight c as a function of k∗relative to M;
+blending the first probability distribution PPPM with a baseline probability
+distribution using the confidence weight c to obtain an ensembled probability distri-
+bution Pensemble;
+11
+
+applying online logit adaptation by adding a context-specific correction vector
+δh to Pensemble and normalising to a probability simplex to obtain Padapted;
+encoding the current symbol using Padapted via a range coder or arithmetic
+coder; and
+updating the correction vector δh in-place using an update rule that incre-
+ments the entry corresponding to the observed symbol and decrements all other
+entries proportionally to their adapted probability.
+6. The method of claim 5, wherein the confidence weight c is computed as:
+c = min
+
+cmax, cmin + k∗
+M (cmax −cmin)
+!
+where cmax and cmin are predetermined constants; and
+wherein the correction vector update rule is a Hebbian learning rule:
+δh(x∗) ←δh(x∗) + η
+δh(x) ←δh(x) −η · Padapted(x)
+∀x ̸= x∗
+where x∗is the observed symbol and η is a learning rate.
+7. The system of claim 1, wherein the text or source-code stream is pre-processed using
+a multi-tier tokenisation scheme comprising:
+a first tier replacing common vocabulary words with multi-byte token codes,
+each token code comprising a word index and a case-type flag; and
+a second tier replacing high-frequency identifiers with single-byte dynamic to-
+ken codes determined per file;
+and wherein the tokenised stream is routed to both a dictionary-based com-
+pressor and a Burrows-Wheeler Transform followed by Move-To-Front coding and
+zero-Run-Length Encoding, and the smaller output is selected.
+8. The system of claim 1, wherein the self-describing archive further comprises:
+a magic identification header;
+a format version field enabling forward-compatible archive evolution;
+12
+
+a mode flag indicating whether files are stored independently or concatenated
+into a solid block sharing a trained dictionary;
+an embedded trained dictionary generated from corpus sampling; and
+a hardware-accelerated integrity checksum footer;
+wherein the archive supports both random-access extraction of individual files
+in non-solid mode and cross-file redundancy exploitation in solid mode.
+9. The system of claim 1, wherein decompression of the archive is parallelised by:
+sequentially reading all per-file metadata and compressed payloads from
+the archive into memory;
+dispatching decompression of each file to a parallel worker pool, wherein
+each decompression task independently invokes the inverse transform corresponding
+to the file’s compression mode without inter-task synchronisation; and
+writing the decompressed output files to a destination after all parallel
+decompression tasks have completed.
+10. A non-transitory computer-readable storage medium storing instructions that, when
+executed by one or more processors, cause the one or more processors to perform
+the method of claim 5 in combination with the system of claim 1.
+13

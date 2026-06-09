@@ -1,0 +1,86 @@
+\relax 
+\providecommand\hyper@newdestlabel[2]{}
+\providecommand\HyField@AuxAddToFields[1]{}
+\providecommand\HyField@AuxAddToCoFields[2]{}
+\citation{zstd}
+\citation{brotli}
+\citation{lzma}
+\citation{bzip2}
+\citation{zfp}
+\citation{gguf}
+\@writefile{toc}{\contentsline {section}{\numberline {1}Introduction}{1}{section.1}\protected@file@percent }
+\newlabel{sec:intro}{{1}{1}{Introduction}{section.1}{}}
+\citation{zfp}
+\citation{blosc}
+\citation{gguf}
+\@writefile{toc}{\contentsline {section}{\numberline {2}Background and Motivation}{2}{section.2}\protected@file@percent }
+\newlabel{sec:background}{{2}{2}{Background and Motivation}{section.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.1}IEEE 754 Floating-Point Structure \& Entropy Analysis}{2}{subsection.2.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.2}Scientific and Model Quantization Limitations}{2}{subsection.2.2}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Automatic compression pipeline routing.}}{2}{table.caption.2}\protected@file@percent }
+\newlabel{tab:routing}{{1}{2}{Automatic compression pipeline routing}{table.caption.2}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {3}System Architecture}{2}{section.3}\protected@file@percent }
+\newlabel{sec:arch}{{3}{2}{System Architecture}{section.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.1}Unified Archive Format}{2}{subsection.3.1}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces Binary layout of the \texttt  {.lattice} archive.}}{2}{figure.caption.1}\protected@file@percent }
+\providecommand*\caption@xref[2]{\@setref\relax\@undefined{#1}}
+\newlabel{fig:archive_format}{{1}{2}{Binary layout of the \texttt {.lattice} archive}{figure.caption.1}{}}
+\citation{bwt}
+\citation{arithmetic,textcomp}
+\citation{paq8}
+\citation{cm}
+\@writefile{toc}{\contentsline {section}{\numberline {4}Core System Innovations}{3}{section.4}\protected@file@percent }
+\newlabel{sec:innovations}{{4}{3}{Core System Innovations}{section.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.1}SIMD Floating-Point Transposition}{3}{subsection.4.1}\protected@file@percent }
+\newlabel{lst:avx2_transpose}{{1}{3}{AVX2 SIMD byte-channel transposition kernel}{lstlisting.1}{}}
+\@writefile{lol}{\contentsline {lstlisting}{\numberline {1}{\ignorespaces AVX2 SIMD byte-channel transposition kernel}}{3}{lstlisting.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.2}Virtually-Lossless Mantissa Masking (Patent Claim~4)}{3}{subsection.4.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.3}Two-Tier BPE Word Tokenization (Patent Claim~5)}{3}{subsection.4.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.4}Order-16 PPM with FNV-1a Context Hashing (Patent Claims~6--8)}{4}{subsection.4.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.5}Online Hebbian Adaptation (Patent Claims~9--10)}{4}{subsection.4.5}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.6}Ring Buffer Context Window}{4}{subsection.4.6}\protected@file@percent }
+\newlabel{lst:ring_buffer}{{2}{4}{O(1) Ring Buffer Context Window update}{lstlisting.2}{}}
+\@writefile{lol}{\contentsline {lstlisting}{\numberline {2}{\ignorespaces O(1) Ring Buffer Context Window update}}{4}{lstlisting.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.7}BWT + MTF + RLE Pre-processing}{4}{subsection.4.7}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {5}Engine Implementation}{4}{section.5}\protected@file@percent }
+\newlabel{sec:impl}{{5}{4}{Engine Implementation}{section.5}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.1}Multi-Threaded Parallelization \& False-Sharing Prevention}{4}{subsection.5.1}\protected@file@percent }
+\citation{zstd}
+\citation{brotli}
+\citation{zfp}
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.2}SSE4.2 Hardware Integrity Checks}{5}{subsection.5.2}\protected@file@percent }
+\newlabel{lst:crc32c}{{3}{5}{SSE4.2 hardware CRC32c validation}{lstlisting.3}{}}
+\@writefile{lol}{\contentsline {lstlisting}{\numberline {3}{\ignorespaces SSE4.2 hardware CRC32c validation}}{5}{lstlisting.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {6}Experimental Evaluation}{5}{section.6}\protected@file@percent }
+\newlabel{sec:evaluation}{{6}{5}{Experimental Evaluation}{section.6}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.1}Experimental Setup}{5}{subsection.6.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.2}Compression Ratios}{5}{subsection.6.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.3}Neural Weight Storage Savings}{5}{subsection.6.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.4}Thread Scaling \& Multi-Core Performance}{5}{subsection.6.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.5}Ablation Study}{5}{subsection.6.5}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {7}Discussion \& Related Work}{5}{section.7}\protected@file@percent }
+\newlabel{sec:discussion}{{7}{5}{Discussion \& Related Work}{section.7}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {8}Conclusion}{5}{section.8}\protected@file@percent }
+\newlabel{sec:conclusion}{{8}{5}{Conclusion}{section.8}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {2}{\ignorespaces Compression ratios vs.\ state-of-the-art utilities (leaderboard data).}}{6}{table.caption.3}\protected@file@percent }
+\newlabel{tab:ratios_eval}{{2}{6}{Compression ratios vs.\ state-of-the-art utilities (leaderboard data)}{table.caption.3}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {3}{\ignorespaces 81.78\,MB model checkpoint compression (lossless vs.\ virtually-lossless).}}{6}{table.caption.4}\protected@file@percent }
+\newlabel{tab:weights_eval}{{3}{6}{81.78\,MB model checkpoint compression (lossless vs.\ virtually-lossless)}{table.caption.4}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {4}{\ignorespaces Thread scaling characteristics (50-file corpus).}}{6}{table.caption.5}\protected@file@percent }
+\newlabel{tab:scaling_eval}{{4}{6}{Thread scaling characteristics (50-file corpus)}{table.caption.5}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {5}{\ignorespaces Ablation compression ratios across corpora.}}{6}{table.caption.6}\protected@file@percent }
+\newlabel{tab:ablation_eval}{{5}{6}{Ablation compression ratios across corpora}{table.caption.6}{}}
+\bibcite{zstd}{{1}{}{{}}{{}}}
+\bibcite{brotli}{{2}{}{{}}{{}}}
+\bibcite{lzma}{{3}{}{{}}{{}}}
+\bibcite{bzip2}{{4}{}{{}}{{}}}
+\bibcite{blosc}{{5}{}{{}}{{}}}
+\bibcite{zfp}{{6}{}{{}}{{}}}
+\bibcite{gguf}{{7}{}{{}}{{}}}
+\bibcite{paq8}{{8}{}{{}}{{}}}
+\bibcite{cm}{{9}{}{{}}{{}}}
+\bibcite{bwt}{{10}{}{{}}{{}}}
+\bibcite{arithmetic}{{11}{}{{}}{{}}}
+\bibcite{textcomp}{{12}{}{{}}{{}}}
+\providecommand\NAT@force@numbers{}\NAT@force@numbers
+\gdef \@abspage@last{7}

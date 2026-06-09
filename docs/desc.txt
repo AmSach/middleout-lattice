@@ -1,0 +1,125 @@
+SYSTEM AND METHOD FOR HYBRID
+SIMD-ACCELERATED CONTEXT-MIXING LOSSLESS
+AND
+VIRTUALLY-LOSSLESS DATA COMPRESSION
+Aman Sachan
+1. TECHNICAL FIELD
+[0001] The present invention relates generally to systems and methods for data stor-
+age and digital transmission, and more particularly to hardware-accelerated lossless and
+virtually-lossless data compression for machine learning model weight files, structured
+text formats, and source code archives.
+2. BACKGROUND ART
+[0002] In modern computer systems, data storage and network bandwidth consump-
+tion represent severe physical bottlenecks. These bottlenecks are particularly critical in
+the field of Artificial Intelligence (AI) and Machine Learning (ML), where neural net-
+work model parameters (often referred to as model weights) are distributed across global
+clusters during training and deployed millions of times daily to edge devices and cloud
+endpoints for inference.
+Checking and distributing these weights often requires han-
+dling individual files ranging from several gigabytes to hundreds of gigabytes, leading to
+immense latency and storage cost.
+[0003] General-purpose file compression utilities, such as ZStandard, Brotli, LZMA, and
+bzip2, operate based on the Lempel-Ziv dictionary-matching algorithm (LZ77). These
+utilities identify repeating sequential byte patterns within a sliding dictionary window.
+While highly optimized for natural language text, web formats (HTML, CSS, JS), and
+general binary files, these generic compressors perform poorly when applied to numerical
+tensor weights.
+[0004] Machine learning model weights are typically stored in multi-byte floating-point
+formats, such as 32-bit single-precision (float32) or 16-bit half-precision (float16, bfloat16)
+1
+
+formats. Under the standard IEEE 754 representation, floating-point numbers consist
+of interleaved fields: a sign bit, exponent bits, and mantissa bits.
+In typical neural
+network layers, adjacent weights share similar exponents and signs. However, because
+these fields are interleaved with highly entropic (random-looking) mantissa bytes every
+2 or 4 bytes, standard LZ77 sliding window matchers are mathematically blinded by the
+high-frequency mantissa noise and cannot detect the underlying exponent correlation.
+Consequently, applying Zstandard or Brotli directly to PyTorch weight checkpoints yields
+minimal compression ratios, typically capped at 1.08×.
+[0005] Scientific lossy compressors (such as ZFP) are designed to compress spatial grids
+but introduce uncontrolled and unpredictable distortions that can degrade model train-
+ing stability or inference quality. Casting-based quantization techniques (such as FP16,
+INT8, or INT4) permanently alter the weight values and degrade precision. They are
+not lossless and are unsuitable for archiving original high-fidelity training checkpoints,
+which must be preserved for checkpointing, fine-tuning, and deployment.
+[0006] Furthermore, context-mixing engines (such as the PAQ family) achieve extreme
+compression ratios but suffer from massive computational overhead, typically processing
+data at less than 1 MB/s, which is far too slow for practical production systems.
+[0007] Therefore, there is an urgent need for a unified compression system and method
+that can automatically detect, route, and compress numerical model weights, structured
+datasets, and source code at high throughput while achieving state-of-the-art compression
+ratios.
+3. SUMMARY OF THE INVENTION
+[0008] The present invention provides a unified, multi-threaded storage and compression
+system and method, designated as “Middleout-Lattice” or “Lattice,” which addresses the
+aforementioned deficiencies.
+[0009] According to one embodiment of the invention, a system parses input files or
+containers (such as PyTorch .pt or .safetensors files) to identify internal numerical
+tensor streams and route them separately from metadata streams. A ZIP-aware con-
+tainer analyzer scans for EOCD (End of Central Directory) signatures to extract and
+2
+
+classify individual entries without requiring heavy machine learning libraries or runtime
+environments.
+[0010] According to another embodiment of the invention, a hardware-accelerated SIMD
+(Single Instruction Multiple Data) transposition kernel rearranges the byte layout of
+multi-byte structured data (including float32/float16 neural network weights, 16-bit au-
+dio samples, and 24-bit RGB pixel data) by columns. For float32 arrays, bytes of identical
+significance are grouped contiguously into four separate channels (byte-planes). Follow-
+ing transposition, a per-plane delta encoding filter is applied to each byte-plane inde-
+pendently, replacing each byte bi with bi −bi−1 (modulo 256). This converts long runs
+of similar values into long runs of near-zero values, reducing the Shannon entropy of
+the exponent byte-plane from approximately 3.0 bits per byte to approximately 0.1 bits
+per byte. Grouping and delta encoding thus dramatically reduces entropy and exposes
+long runs of identical bytes, allowing standard downstream entropy coders to compress
+them with near-zero overhead. A scalar fallback is provided for platforms lacking SIMD
+support.
+[0011] According to another embodiment of the invention, a virtually-lossless compression
+mode is provided. The lowest-significance mantissa byte column of the transposed buffer
+is cleared to zero using a vector register clear or AND instruction. This eliminates high-
+frequency noise from the least significant bits of the weight parameters, resulting in a
+15–30% compression ratio boost with negligible PSNR degradation (> 130 dB) and less
+than 0.01% impact on neural network validation accuracy.
+[0012] According to another embodiment of the invention, a Zero-Search Backend Level
+Lock is provided. Upon routing to the transposed numerical pipeline, the downstream
+Zstandard compressor is locked to its lowest compression level (Level 1). Because trans-
+position pre-conditions the data to contain long homogeneous runs of identical bytes,
+Zstd’s expensive sliding-window dictionary search is bypassed. This optimization speeds
+up tensor compression by 3–5× and reduces decompression latency by up to 90× com-
+pared to Brotli or high-level Zstd.
+[0013] According to another embodiment of the invention, text and source code files
+are processed through a two-tier BPE (Byte-Pair Encoding) tokenization and ensembled
+3
+
+context-mixing pipeline. The first tier utilizes a common embedded static vocabulary to
+compress common English words into 2-byte token structures carrying word indices and
+case flags. The second tier scans files dynamically to replace high-frequency identifiers
+with 1-byte codes.
+[0014] According to another embodiment of the invention, an Order-16 PPM (Prediction
+by Partial Matching) suffix prediction table is maintained. The table uses FNV-1a hash-
+ing to achieve O(1) context lookups. A confidence-weighted ensemble blending formula
+blends the PPM predictions with unigram and external probability distributions. The
+confidence weight scales linearly with the highest matching context order. An online
+Hebbian logit adaptation layer corrects prediction logits in-place on a byte-by-byte basis
+to adapt to domain drift without requiring backpropagation or gradient storage.
+[0015] According to another embodiment of the invention, the PPM window is imple-
+mented as a 256-byte circular ring buffer residing entirely in L1 cache, achieving a 3×
+speedup over vector-copy sliding windows. Parallel compression and decompression scale
+near-linearly across CPU cores using a multi-threaded thread pool with pre-allocated
+thread-local contexts.
+A hardware-accelerated SSE4.2 CRC32c Castagnoli checksum
+footer ensures byte-for-byte archive integrity.
+[0015a] According to another embodiment of the invention, a pre-compressed format
+detector identifies input files that are already entropy-coded (such as JPEG, PNG, MP3,
+MP4, ZIP, and GZ formats) by file extension. Files identified as pre-compressed are
+stored with minimal overhead, avoiding the CPU cost and potential output inflation
+associated with re-compressing already-compressed data. For pre-compressed files, a fast
+trial compression at Level 1 is attempted, and the raw bytes are stored directly if the
+trial fails to reduce size.
+4. BRIEF DESCRIPTION OF THE DRAWINGS
+[0016] Embodiments of the present invention will now be described, by way of example
+only, with reference to the accompanying drawings, in which:
+[0017] FIG. 1 is a block diagram illustrating the unified Middleout-Lattice compression
+pipeline, showing routing of numerical tensors and text/general data;
+4

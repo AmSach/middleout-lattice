@@ -533,11 +533,10 @@ for (size_t i = 0; i < len; i += 32) {
 
 After transposition, the lowest mantissa bytes occupy bytes $[0,\, N/4)$ in the transposed buffer. Zeroing this column uses a single SIMD instruction per 32 bytes:
 
-\begin{equation}
-\text{col}_0[i] = 0 \quad \forall\, i \in [0,\, N/4)
-\qquad\Longleftrightarrow\qquad
-\texttt{\_mm256\_storeu\_si256}(\text{ptr}+i,\; \texttt{\_mm256\_setzero\_si256}())
-\end{equation}
+\begin{align}
+\text{col}_0[i] &= 0 \quad \forall\, i \in [0,\, N/4) \\
+&\Longleftrightarrow \quad \texttt{\_mm256\_storeu\_si256}(\text{ptr}+i,\; \mathbf{0}) \nonumber
+\end{align}
 
 \noindent\textbf{Distortion analysis:} For float32, the lowest mantissa byte contributes a maximum value of $2^{-16} \approx 1.5 \times 10^{-5}$ relative to the value magnitude. In practice, the $L^\infty$ distortion on neural network weight tensors is $< 10^{-7}$ because weights are small (typically $|w| < 0.1$).
 
@@ -766,6 +765,7 @@ Engine version & Lattice v1.0 (Python + Cython core) \\
 \caption{Compression ratio comparison across all 13 test files. Bold = best ratio. All Lattice results verified lossless.}
 \label{tab:results}
 \small
+\setlength{\tabcolsep}{4.5pt}
 \begin{tabular}{lrrrrrr}
 \toprule
 \textbf{File} & \textbf{Orig.} & \textbf{Lat.} & \textbf{Zstd-22} & \textbf{Brotli-11}
@@ -925,7 +925,7 @@ lattice_cli compress model.pt model.lattice --virtually-lossless
 
 # Output (JSON, piped to Electron frontend):
 {"type":"status","status":"initializing_compression"}
-{"type":"progress","bytes_processed":134217728,"total":536870912,"percent":25.0}
+{"type":"progress","bytes":134217728,"total":536870912,"pct":25.0}
 {"type":"done","original_size":536870912,"compressed_size":338579456,
  "ratio":1.586,"elapsed":0.91,"throughput_mbps":563.7,"file_count":1}
 
@@ -1007,6 +1007,7 @@ cmake --build build -j$(nproc)
 \centering
 \caption{Full benchmark results including timing and speed.}
 \small
+\setlength{\tabcolsep}{4.5pt}
 \begin{tabular}{lrrrrrrr}
 \toprule
 \textbf{File} & \textbf{L-Ratio} & \textbf{Z-Ratio} & \textbf{B-Ratio}

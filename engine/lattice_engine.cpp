@@ -1059,7 +1059,10 @@ bool LatticeEngine::decompress_word_token(const std::vector<uint8_t>& input, std
 }
 
 bool LatticeEngine::bwt_encode(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, int& primary_idx) {
-    int n = input.size();
+    if (input.size() > 1500000) {
+        return false; // Safety guard: BWT is O(n log²n), limit to 1.5MB
+    }
+    int n = static_cast<int>(input.size());
     if (n == 0) {
         output.clear();
         primary_idx = 0;
@@ -1453,11 +1456,34 @@ std::pair<std::vector<uint8_t>, int> LatticeEngine::shuffle_bytes(const std::vec
     std::vector<uint8_t> shuffled(padded_data.size());
     m_transposer.transpose(padded_data.data(), shuffled.data(), padded_data.size(), element_size);
 
+    // Per-plane delta encoding for structured data (elem_size >= 2)
+    // After transposition, consecutive bytes within each plane come from adjacent
+    // elements which share similar values. Delta encoding converts identical
+    // bytes into zeros and similar bytes into small values, dramatically reducing
+    // entropy for downstream Zstd.
+    //   - float32 (elem=4): exponent plane ~3.0 → ~0.1 bits/byte
+    //   - int16 audio (elem=2): adjacent samples ~5.0 → ~2.0 bits/byte
+    //   - RGB pixels (elem=3): adjacent channels ~6.0 → ~3.5 bits/byte
+    bool delta_applied = false;
+    if (element_size >= 2 && shuffled.size() >= static_cast<size_t>(element_size * 4)) {
+        size_t plane_size = shuffled.size() / element_size;
+        for (int col = 0; col < element_size; ++col) {
+            uint8_t prev = 0;
+            size_t base = col * plane_size;
+            for (size_t i = 0; i < plane_size; ++i) {
+                uint8_t curr = shuffled[base + i];
+                shuffled[base + i] = static_cast<uint8_t>(curr - prev);
+                prev = curr;
+            }
+        }
+        delta_applied = true;
+    }
+
     std::vector<uint8_t> prefix;
     if (element_size == 1) prefix = {2, 2};
-    else if (element_size == 2) prefix = {2, 2};
-    else if (element_size == 3) prefix = {3, 3, 3};
-    else if (element_size == 4) prefix = {4, 0, 0, 0};
+    else if (element_size == 2) prefix = {2, static_cast<uint8_t>(delta_applied ? 1 : 0)};
+    else if (element_size == 3) prefix = {3, static_cast<uint8_t>(delta_applied ? 1 : 0), 0};
+    else if (element_size == 4) prefix = {4, static_cast<uint8_t>(delta_applied ? 1 : 0), 0, 0};
 
     std::vector<uint8_t> result = prefix;
     result.insert(result.end(), shuffled.begin(), shuffled.end());
@@ -1475,6 +1501,21 @@ std::vector<uint8_t> LatticeEngine::unshuffle_bytes(const std::vector<uint8_t>& 
     if (data.size() <= offset) return {};
 
     std::vector<uint8_t> shuffled(data.begin() + offset, data.end());
+
+    // Undo per-plane delta encoding if flagged (prefix byte[1] == 1)
+    // This is the inverse of the delta applied in shuffle_bytes: prefix-sum per plane
+    if (element_size >= 2 && offset >= 2 && data[1] == 1 && shuffled.size() >= static_cast<size_t>(element_size * 4)) {
+        size_t plane_size = shuffled.size() / element_size;
+        for (int col = 0; col < element_size; ++col) {
+            uint8_t prev = 0;
+            size_t base = col * plane_size;
+            for (size_t i = 0; i < plane_size; ++i) {
+                shuffled[base + i] = static_cast<uint8_t>(shuffled[base + i] + prev);
+                prev = shuffled[base + i];
+            }
+        }
+    }
+
     std::vector<uint8_t> unshuffled(shuffled.size());
 
     m_transposer.untranspose(shuffled.data(), unshuffled.data(), shuffled.size(), element_size);
@@ -1502,14 +1543,26 @@ std::pair<int, int> LatticeEngine::choose_file_mode(const std::string& full_path
         return {4, 4}; // float32 weights transposition (elem_size = 4)
     }
 
+    // Pre-compressed formats: already entropy-coded, re-compressing wastes CPU
+    // and often inflates output. Store with minimal overhead.
+    if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".gif" ||
+        ext == ".webp" || ext == ".avif" || ext == ".heic" ||
+        ext == ".mp3" || ext == ".aac" || ext == ".ogg" || ext == ".flac" || ext == ".opus" ||
+        ext == ".mp4" || ext == ".mkv" || ext == ".avi" || ext == ".webm" || ext == ".mov" ||
+        ext == ".zip" || ext == ".gz" || ext == ".xz" || ext == ".zst" || ext == ".br" ||
+        ext == ".bz2" || ext == ".7z" || ext == ".rar" || ext == ".lz4" ||
+        ext == ".woff2" || ext == ".woff") {
+        return {5, 1}; // Pre-compressed: store raw (mode 5)
+    }
+
     if (ext == ".py" || ext == ".cpp" || ext == ".h" || ext == ".java" || ext == ".js" ||
         ext == ".ts" || ext == ".html" || ext == ".css" || ext == ".c" || ext == ".json" ||
         ext == ".md" || ext == ".txt" || ext == ".csv" || ext == ".xml" || ext == ".yaml" ||
         ext == ".yml" || ext == ".ini" || ext == ".toml" || ext == ".log" || ext == ".sh" ||
-        ext == ".bat" || ext == ".ps1") {
+        ext == ".bat" || ext == ".ps1" || ext == ".rs" || ext == ".go" || ext == ".rb" ||
+        ext == ".swift" || ext == ".kt" || ext == ".scala" || ext == ".r" || ext == ".sql" ||
+        ext == ".tex" || ext == ".rst" || ext == ".lua" || ext == ".php" || ext == ".pl") {
         return {2, 1}; // Route to Word-Token Coder mode
-    } else if (ext == ".jpg" || ext == ".jpeg") {
-        return {4, 1};
     } else {
         return {0, 1};
     }
@@ -1988,8 +2041,9 @@ CompressResult LatticeEngine::compress(const char* input_path,
         return result;
     }
 
-    // Write magic: "LAT!" (4 bytes)
+    // Write magic: "LAT!" (4 bytes) + format version
     archive.write(reinterpret_cast<const char*>(MAGIC), 4);
+    archive.put(static_cast<char>(FORMAT_VERSION)); // Archive format version for forward compatibility
     write_varint(archive, files.size());
 
     uint8_t mode_flag = solid ? 6 : 5;
@@ -2240,6 +2294,15 @@ CompressResult LatticeEngine::compress(const char* input_path,
                     fr.compressed_payload = std::move(comp_zstd_normal);
                     fr.file_mode = 2;
                 }
+            } else if (fm == 5) {
+                // Pre-compressed format: try minimal Zstd, but fall back to raw if it inflates
+                std::vector<uint8_t> comp_z;
+                if (compress_zstd(processed_data, comp_z, 1) && comp_z.size() < processed_data.size()) {
+                    fr.compressed_payload = std::move(comp_z);
+                } else {
+                    // Store raw — Zstd inflation means file is already well-compressed
+                    fr.compressed_payload = std::move(processed_data);
+                }
             } else if (fm == 4) {
                 int tensor_level = fast_mode ? 1 : (best_mode ? 22 : 9);
                 std::vector<uint8_t> comp_z;
@@ -2336,9 +2399,10 @@ CompressResult LatticeEngine::compress(const char* input_path,
             for (; rem > 0; --rem, ++p)
                 hw_crc = _mm_crc32_u8((uint32_t)hw_crc, *p);
 #else
+            // Software CRC32C (Castagnoli) — must use same polynomial as SSE4.2 _mm_crc32
             for (size_t i = 0; i < bread; ++i) {
                 hw_crc ^= crc_buf[i];
-                for (int j = 0; j < 8; j++) hw_crc = (hw_crc >> 1) ^ (0xEDB88320ULL & (-(hw_crc & 1)));
+                for (int j = 0; j < 8; j++) hw_crc = (hw_crc >> 1) ^ (0x82F63B78ULL & (-(hw_crc & 1)));
             }
 #endif
         }
@@ -2422,9 +2486,10 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
             for (; remd > 0; --remd, ++pd)
                 hw_crc_d = _mm_crc32_u8((uint32_t)hw_crc_d, *pd);
 #else
+            // Software CRC32C (Castagnoli) — must use same polynomial as SSE4.2 _mm_crc32
             for (size_t ci = 0; ci < (size_t)got_d; ++ci) {
                 hw_crc_d ^= (uint8_t)crc_buf_d[ci];
-                for (int j = 0; j < 8; j++) hw_crc_d = (hw_crc_d >> 1) ^ (0xEDB88320ULL & (-(hw_crc_d & 1)));
+                for (int j = 0; j < 8; j++) hw_crc_d = (hw_crc_d >> 1) ^ (0x82F63B78ULL & (-(hw_crc_d & 1)));
             }
 #endif
             remaining_d -= got_d;
@@ -2444,6 +2509,14 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
     archive.read(magic, 4);
     if (std::memcmp(magic, MAGIC, 4) != 0) {
         result.error_message = "Invalid archive magic";
+        return result;
+    }
+
+    uint8_t archive_version = archive.get();
+    if (archive_version > FORMAT_VERSION) {
+        result.error_message = "Archive format version " + std::to_string(archive_version) +
+            " is newer than this engine (v" + std::to_string(FORMAT_VERSION) +
+            "). Please update Lattice.";
         return result;
     }
 
@@ -2624,48 +2697,76 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
             result.num_files++;
         }
 
-    } else { // Non-Solid Mode
-        uint64_t start_of_entries = archive.tellg();
-        uint64_t total_orig_size = 0;
-        for (uint64_t i = 0; i < num_files; ++i) {
-            uint64_t path_len;
-            if (!read_varint(archive, path_len)) break;
-            archive.seekg(path_len, std::ios::cur);
-            uint64_t orig_size, comp_size;
-            if (!read_varint(archive, orig_size)) break;
-            if (!read_varint(archive, comp_size)) break;
-            archive.seekg(1 + comp_size, std::ios::cur); // skip pk and comp_data
-            total_orig_size += orig_size;
-        }
-        archive.clear();
-        archive.seekg(start_of_entries, std::ios::beg);
+    } else { // Non-Solid Mode — Parallel decompression
+        // Phase 1: Sequential read — gather all metadata + compressed payloads
+        // (I/O is sequential; can't parallelize reads from a single archive file)
+        struct FileEntry {
+            std::string rel_path;
+            uint64_t orig_size = 0;
+            uint64_t comp_size = 0;
+            int pad_len = 0;
+            int elem_size = 1;
+            int file_mode = 0;
+            std::vector<uint8_t> comp_data;
+        };
 
-        for (uint64_t idx = 0; idx < num_files; idx++) {
+        std::vector<FileEntry> entries;
+        entries.reserve(num_files);
+        uint64_t total_orig_size = 0;
+
+        for (uint64_t i = 0; i < num_files; ++i) {
+            FileEntry fe;
             uint64_t path_len;
             if (!read_varint(archive, path_len)) {
                 result.error_message = "Failed to read path_len";
                 return result;
             }
-            std::string rel_path(static_cast<size_t>(path_len), '\0');
-            archive.read(rel_path.data(), path_len);
+            fe.rel_path.resize(static_cast<size_t>(path_len));
+            archive.read(fe.rel_path.data(), path_len);
 
-            uint64_t orig_size, comp_size;
-            if (!read_varint(archive, orig_size) || !read_varint(archive, comp_size)) {
+            if (!read_varint(archive, fe.orig_size) || !read_varint(archive, fe.comp_size)) {
                 result.error_message = "Failed to read sizes";
                 return result;
             }
 
             uint8_t pk = archive.get();
-            int pad_len, elem_size, file_mode;
-            unpack_pk(pk, pad_len, elem_size, file_mode);
+            unpack_pk(pk, fe.pad_len, fe.elem_size, fe.file_mode);
 
-            std::vector<uint8_t> comp_data(static_cast<size_t>(comp_size));
-            archive.read(reinterpret_cast<char*>(comp_data.data()), comp_size);
+            // Guard against malformed archives
+            uint64_t remaining_in_file = (file_size - 8) - static_cast<uint64_t>(archive.tellg());
+            if (fe.comp_size > remaining_in_file) {
+                result.error_message = "Corrupted archive: comp_size exceeds remaining file data for: " + fe.rel_path;
+                return result;
+            }
 
+            fe.comp_data.resize(static_cast<size_t>(fe.comp_size));
+            archive.read(reinterpret_cast<char*>(fe.comp_data.data()), fe.comp_size);
+            total_orig_size += fe.orig_size;
+            entries.push_back(std::move(fe));
+        }
+
+        // Phase 2: Parallel decompress + write using std::async thread pool
+        const unsigned hw_threads = std::max(1u, std::thread::hardware_concurrency());
+        struct DecompResult {
+            bool success = false;
+            std::string error;
             std::vector<uint8_t> file_data;
-            if (file_mode == 3) {
+            std::string rel_path;
+            uint64_t orig_size = 0;
+        };
+
+        std::vector<DecompResult> dresults(entries.size());
+        std::atomic<uint64_t> atomic_bytes{0};
+
+        auto decompress_one = [&](size_t idx) {
+            DecompResult& dr = dresults[idx];
+            const FileEntry& fe = entries[idx];
+            dr.rel_path = fe.rel_path;
+            dr.orig_size = fe.orig_size;
+
+            if (fe.file_mode == 3) {
                 std::vector<uint8_t> raw_block;
-                if (decompress_zstd_unknown_size(comp_data, raw_block)) {
+                if (decompress_zstd_unknown_size(fe.comp_data, raw_block)) {
                     if (raw_block.size() >= 4) {
                         int p_idx = 0;
                         std::memcpy(&p_idx, raw_block.data(), 4);
@@ -2676,77 +2777,87 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
                             if (mtf_decode(mtf_bytes, bwt_bytes)) {
                                 std::vector<uint8_t> tokenized;
                                 if (bwt_decode(bwt_bytes, tokenized, p_idx)) {
-                                    if (!detokenize_words(tokenized, file_data)) {
-                                        result.error_message = "Failed word detokenize for file: " + rel_path;
-                                        return result;
+                                    if (!detokenize_words(tokenized, dr.file_data)) {
+                                        dr.error = "Failed word detokenize for file: " + fe.rel_path;
+                                        return;
                                     }
-                                } else {
-                                    result.error_message = "Failed BWT decode for file: " + rel_path;
-                                    return result;
-                                }
-                            } else {
-                                result.error_message = "Failed MTF decode for file: " + rel_path;
-                                return result;
-                            }
-                        } else {
-                            result.error_message = "Failed RLE decode for file: " + rel_path;
-                            return result;
-                        }
-                    } else {
-                        result.error_message = "Corrupted BWT block for file: " + rel_path;
-                        return result;
-                    }
-                } else {
-                    result.error_message = "Failed Zstd decompression for BWT file: " + rel_path;
-                    return result;
-                }
-            } else if (file_mode == 2) {
-                if (!decompress_word_token(comp_data, file_data, orig_size)) {
-                    result.error_message = "Failed Word-Token decompression of file: " + rel_path;
-                    return result;
+                                } else { dr.error = "Failed BWT decode for file: " + fe.rel_path; return; }
+                            } else { dr.error = "Failed MTF decode for file: " + fe.rel_path; return; }
+                        } else { dr.error = "Failed RLE decode for file: " + fe.rel_path; return; }
+                    } else { dr.error = "Corrupted BWT block for file: " + fe.rel_path; return; }
+                } else { dr.error = "Failed Zstd decompression for BWT file: " + fe.rel_path; return; }
+            } else if (fe.file_mode == 2) {
+                if (!decompress_word_token(fe.comp_data, dr.file_data, fe.orig_size)) {
+                    dr.error = "Failed Word-Token decompression of file: " + fe.rel_path;
+                    return;
                 }
             } else {
-                if (!decompress_zstd(comp_data, file_data, orig_size, global_dict_data)) {
-                    if (!decompress_brotli(comp_data, file_data, orig_size)) {
-                        if (comp_data.size() == orig_size) {
-                            file_data = comp_data;
+                if (!decompress_zstd(fe.comp_data, dr.file_data, fe.orig_size, global_dict_data)) {
+                    if (!decompress_brotli(fe.comp_data, dr.file_data, fe.orig_size)) {
+                        if (fe.comp_data.size() == fe.orig_size) {
+                            dr.file_data = fe.comp_data;
                         } else {
-                            result.error_message = "Failed decompression of file: " + rel_path + " (Zstd, Brotli, and Raw fallback failed)";
-                            return result;
+                            dr.error = "Failed decompression of file: " + fe.rel_path;
+                            return;
                         }
                     }
                 }
             }
 
-            if (file_mode == 4) {
-                file_data = unshuffle_bytes(file_data, elem_size, pad_len);
+            if (fe.file_mode == 4) {
+                dr.file_data = unshuffle_bytes(dr.file_data, fe.elem_size, fe.pad_len);
             }
 
-            if (file_data.size() >= 4 && std::memcmp(file_data.data(), "L_WT", 4) == 0) {
-                std::vector<uint8_t> tokenized_body(file_data.begin() + 4, file_data.end());
+            if (dr.file_data.size() >= 4 && std::memcmp(dr.file_data.data(), "L_WT", 4) == 0) {
+                std::vector<uint8_t> tokenized_body(dr.file_data.begin() + 4, dr.file_data.end());
                 std::vector<uint8_t> detokenized;
                 if (detokenize_words(tokenized_body, detokenized)) {
-                    file_data = detokenized;
+                    dr.file_data = std::move(detokenized);
                 }
-            } else if (file_data.size() >= 5 && std::memcmp(file_data.data(), "L_TOK", 5) == 0) {
-                std::vector<uint8_t> tokenized_body(file_data.begin() + 5, file_data.end());
+            } else if (dr.file_data.size() >= 5 && std::memcmp(dr.file_data.data(), "L_TOK", 5) == 0) {
+                std::vector<uint8_t> tokenized_body(dr.file_data.begin() + 5, dr.file_data.end());
                 std::vector<uint8_t> detokenized;
                 if (detokenize_code(tokenized_body, detokenized)) {
-                    file_data = detokenized;
+                    dr.file_data = std::move(detokenized);
                 }
             }
 
-            fs::path out_path = fs::path(dest_dir) / rel_path;
+            dr.success = true;
+            uint64_t done = atomic_bytes.fetch_add(fe.orig_size) + fe.orig_size;
+            if (m_progress_cb) {
+                m_progress_cb(done, total_orig_size, fe.rel_path);
+            }
+        };
+
+        // Launch parallel decompression in batches of hw_threads
+        std::vector<std::future<void>> futures;
+        futures.reserve(hw_threads);
+        size_t job_idx = 0;
+        while (job_idx < entries.size()) {
+            futures.clear();
+            size_t batch_end = std::min(job_idx + hw_threads, entries.size());
+            for (size_t i = job_idx; i < batch_end; ++i) {
+                futures.push_back(std::async(std::launch::async, decompress_one, i));
+            }
+            for (auto& f : futures) f.get();
+            job_idx = batch_end;
+        }
+
+        // Sequential file write pass (preserves ordering, creates directories)
+        for (size_t idx = 0; idx < entries.size(); ++idx) {
+            DecompResult& dr = dresults[idx];
+            if (!dr.success) {
+                result.error_message = dr.error.empty() ? ("Decompression failed: " + dr.rel_path) : dr.error;
+                return result;
+            }
+
+            fs::path out_path = fs::path(dest_dir) / dr.rel_path;
             fs::create_directories(out_path.parent_path());
             std::ofstream outfile(out_path, std::ios::binary);
-            outfile.write(reinterpret_cast<const char*>(file_data.data()), file_data.size());
+            outfile.write(reinterpret_cast<const char*>(dr.file_data.data()), dr.file_data.size());
             outfile.close();
 
-            total_original_size += file_data.size();
-            bytes_processed += orig_size;
-            if (m_progress_cb) {
-                m_progress_cb(bytes_processed, total_orig_size, rel_path);
-            }
+            total_original_size += dr.file_data.size();
             result.num_files++;
         }
     }

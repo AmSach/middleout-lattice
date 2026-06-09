@@ -1,0 +1,41 @@
+% usenix2019_v3.sty - LaTeX style file for USENIX paper layouts
+%
+\typeout{USENIX LaTeX style file -- version 3.0 (January 2019)}
+
+\RequirePackage{times}
+\RequirePackage{mathptmx}
+
+% Set page size and margins (US letter is 8.5in x 11in)
+% USENIX margins: 0.75 in sides, 1.0 in top/bottom
+% Text block is 7.0 in wide by 9.0 in deep
+\setlength{\textwidth}{7.0in}
+\setlength{\textheight}{9.0in}
+
+\setlength{\topmargin}{-0.25in}     % 1in top margin (1in - 0.75in header offset)
+\setlength{\oddsidemargin}{-0.25in}  % 0.75in left margin (0.75in - 1in margin offset)
+\setlength{\evensidemargin}{-0.25in}
+
+\setlength{\columnsep}{0.25in}
+\setlength{\headheight}{0pt}
+\setlength{\headsep}{0pt}
+\setlength{\footskip}{0.3in}
+
+% Section formatting
+\RequirePackage{titlesec}
+\titleformat{\section}{\large\bfseries\sffamily}{\thesection}{1em}{}
+\titleformat{\subsection}{\normalsize\bfseries\sffamily}{\thesubsection}{1em}{}
+\titlespacing*{\section}{0pt}{1.2ex plus 0.3ex minus 0.2ex}{0.8ex plus 0.2ex}
+\titlespacing*{\subsection}{0pt}{1.0ex plus 0.2ex minus 0.1ex}{0.6ex plus 0.1ex}
+
+% Paragraph indent/spacing
+\setlength{\parindent}{1em}
+\setlength{\parskip}{0pt}
+
+% Abstract styling
+\renewenvironment{abstract}{%
+  \centerline{\large\bfseries\sffamily Abstract}%
+  \vspace{0.8ex}%
+  \begin{quotation}\small\noindent%
+}{%
+  \end{quotation}%
+}
