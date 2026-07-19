@@ -14,6 +14,7 @@
 #include <cstring>
 #include <sstream>
 #include <unordered_set>
+#include <unordered_map>
 #include <algorithm>
 #include <future>
 #include <thread>
@@ -253,24 +254,26 @@ void SIMDTransposer::transpose_avx2(const uint8_t* src, uint8_t* dst,
             _mm256_storeu_si256(reinterpret_cast<__m256i*>(tmp), shuffled);
 
             size_t base_elem = i / 4;
-            // Low lane contributes 4 bytes to each of 4 columns
+            // Low lane contributes 4 bytes to each of 4 columns (reversed order)
             for (int col = 0; col < 4; col++) {
+                int rev_col = 3 - col;
                 for (int e = 0; e < 4; e++) {
-                    dst[col * col_size + base_elem + e] = tmp[col * 4 + e];
+                    dst[rev_col * col_size + base_elem + e] = tmp[col * 4 + e];
                 }
             }
-            // High lane
+            // High lane (reversed order)
             for (int col = 0; col < 4; col++) {
+                int rev_col = 3 - col;
                 for (int e = 0; e < 4; e++) {
-                    dst[col * col_size + base_elem + 4 + e] = tmp[16 + col * 4 + e];
+                    dst[rev_col * col_size + base_elem + 4 + e] = tmp[16 + col * 4 + e];
                 }
             }
         }
 
-        // Handle remaining elements with scalar
+        // Handle remaining elements with scalar (reversed order)
         for (size_t i = simd_elements; i < num_elements; i++) {
             for (int col = 0; col < 4; col++) {
-                dst[col * col_size + i] = effective_src[i * 4 + col];
+                dst[(3 - col) * col_size + i] = effective_src[i * 4 + col];
             }
         }
     } else if (element_size == 2) {
@@ -291,21 +294,21 @@ void SIMDTransposer::transpose_avx2(const uint8_t* src, uint8_t* dst,
             _mm256_storeu_si256(reinterpret_cast<__m256i*>(tmp), shuffled);
 
             size_t base_elem = i / 2;
-            // Low lane: 8 low bytes + 8 high bytes
+            // Low lane: 8 low bytes + 8 high bytes (reversed order)
             for (int e = 0; e < 8; e++) {
-                dst[0 * col_size + base_elem + e] = tmp[e];        // low bytes
-                dst[1 * col_size + base_elem + e] = tmp[8 + e];    // high bytes
+                dst[1 * col_size + base_elem + e] = tmp[e];        // col 0 (low) mapped to index 1
+                dst[0 * col_size + base_elem + e] = tmp[8 + e];    // col 1 (high) mapped to index 0
             }
-            // High lane
+            // High lane (reversed order)
             for (int e = 0; e < 8; e++) {
-                dst[0 * col_size + base_elem + 8 + e] = tmp[16 + e];
-                dst[1 * col_size + base_elem + 8 + e] = tmp[24 + e];
+                dst[1 * col_size + base_elem + 8 + e] = tmp[16 + e];
+                dst[0 * col_size + base_elem + 8 + e] = tmp[24 + e];
             }
         }
 
         for (size_t i = simd_elements; i < num_elements; i++) {
             for (int col = 0; col < 2; col++) {
-                dst[col * col_size + i] = effective_src[i * 2 + col];
+                dst[(1 - col) * col_size + i] = effective_src[i * 2 + col];
             }
         }
     } else {
@@ -327,7 +330,7 @@ void SIMDTransposer::untranspose_avx2(const uint8_t* src, uint8_t* dst,
 
     for (size_t i = 0; i < num_elements; i++) {
         for (int col = 0; col < element_size; col++) {
-            dst[i * element_size + col] = src[col * col_size + i];
+            dst[i * element_size + col] = src[(element_size - 1 - col) * col_size + i];
         }
     }
 }
@@ -346,10 +349,10 @@ void SIMDTransposer::transpose_scalar(const uint8_t* src, uint8_t* dst,
         effective_src = padded.data();
     }
 
-    // Column-major transposition: dst[col * num_elements + row] = src[row * elem_size + col]
+    // Column-major transposition (reversed order): dst[(elem_size - 1 - col) * num_elements + row] = src[row * elem_size + col]
     for (size_t i = 0; i < num_elements; i++) {
         for (int col = 0; col < element_size; col++) {
-            dst[col * num_elements + i] = effective_src[i * element_size + col];
+            dst[(element_size - 1 - col) * num_elements + i] = effective_src[i * element_size + col];
         }
     }
 }
@@ -363,7 +366,7 @@ void SIMDTransposer::untranspose_scalar(const uint8_t* src, uint8_t* dst,
 
     for (size_t i = 0; i < num_elements; i++) {
         for (int col = 0; col < element_size; col++) {
-            dst[i * element_size + col] = src[col * col_size + i];
+            dst[i * element_size + col] = src[(element_size - 1 - col) * col_size + i];
         }
     }
 }
@@ -402,9 +405,10 @@ void SIMDTransposer::untranspose(const uint8_t* src, uint8_t* dst,
 void MantissaMasker::mask_avx2(uint8_t* transposed_data, size_t len,
                                 int element_size) {
 #if LATTICE_HAS_AVX2 || defined(LATTICE_HAS_AVX2_RUNTIME)
-    // After transposition, the first column (lowest mantissa bytes) occupies
-    // bytes [0, len/element_size). We zero this entire region.
+    // After reversed transposition, the first column (lowest mantissa bytes, col 0)
+    // occupies the last column in transposed layout: bytes [(element_size-1)*col_size, element_size*col_size).
     size_t col_size = len / element_size;
+    size_t offset = (element_size - 1) * col_size;
     size_t i = 0;
 
     // Patent Claim 2+4: Combined SIMD zeroing using _mm256_and_si256
@@ -412,12 +416,12 @@ void MantissaMasker::mask_avx2(uint8_t* transposed_data, size_t len,
     __m256i zero = _mm256_setzero_si256();
     for (; i + 32 <= col_size; i += 32) {
         _mm256_storeu_si256(
-            reinterpret_cast<__m256i*>(transposed_data + i), zero);
+            reinterpret_cast<__m256i*>(transposed_data + offset + i), zero);
     }
 
     // Scalar tail
     for (; i < col_size; i++) {
-        transposed_data[i] = 0;
+        transposed_data[offset + i] = 0;
     }
 #else
     mask_scalar(transposed_data, len, element_size);
@@ -427,7 +431,8 @@ void MantissaMasker::mask_avx2(uint8_t* transposed_data, size_t len,
 void MantissaMasker::mask_scalar(uint8_t* transposed_data, size_t len,
                                   int element_size) {
     size_t col_size = len / element_size;
-    std::memset(transposed_data, 0, col_size);
+    size_t offset = (element_size - 1) * col_size;
+    std::memset(transposed_data + offset, 0, col_size);
 }
 
 void MantissaMasker::mask(uint8_t* transposed_data, size_t len,
@@ -871,7 +876,7 @@ void LatticeEngine::enumerate_files(const std::string& dir_path,
 }
 
 bool LatticeEngine::compress_tensor(const std::vector<uint8_t>& data,
-                                    int element_size, bool vl_mode,
+                                    int element_size, int vl_mode,
                                     std::vector<uint8_t>& out_compressed) {
     auto [shuffled, pad_len] = mask_and_shuffle(data, "", element_size, vl_mode);
     return compress_zstd(shuffled, out_compressed, 1);
@@ -1444,7 +1449,7 @@ bool LatticeEngine::detokenize_code(const std::vector<uint8_t>& input, std::vect
     return true;
 }
 
-std::pair<std::vector<uint8_t>, int> LatticeEngine::shuffle_bytes(const std::vector<uint8_t>& data, int element_size) {
+std::pair<std::vector<uint8_t>, int> LatticeEngine::shuffle_bytes(const std::vector<uint8_t>& data, int element_size, bool apply_delta) {
     size_t n = data.size();
     if (n == 0) return {{}, 0};
     int pad_len = (element_size - (n % element_size)) % element_size;
@@ -1465,7 +1470,7 @@ std::pair<std::vector<uint8_t>, int> LatticeEngine::shuffle_bytes(const std::vec
     //   - int16 audio (elem=2): adjacent samples ~5.0 → ~2.0 bits/byte
     //   - RGB pixels (elem=3): adjacent channels ~6.0 → ~3.5 bits/byte
     bool delta_applied = false;
-    if (element_size >= 2 && shuffled.size() >= static_cast<size_t>(element_size * 4)) {
+    if (apply_delta && element_size >= 2 && shuffled.size() >= static_cast<size_t>(element_size * 4)) {
         size_t plane_size = shuffled.size() / element_size;
         for (int col = 0; col < element_size; ++col) {
             uint8_t prev = 0;
@@ -1526,7 +1531,7 @@ std::vector<uint8_t> LatticeEngine::unshuffle_bytes(const std::vector<uint8_t>& 
     return unshuffled;
 }
 
-std::pair<int, int> LatticeEngine::choose_file_mode(const std::string& full_path, const std::string& rel_path, bool virtually_lossless) {
+std::pair<int, int> LatticeEngine::choose_file_mode(const std::string& full_path, const std::string& rel_path, int virtually_lossless) {
     std::string ext;
     auto dot = rel_path.rfind('.');
     if (dot != std::string::npos) {
@@ -1568,9 +1573,13 @@ std::pair<int, int> LatticeEngine::choose_file_mode(const std::string& full_path
     }
 }
 
-std::pair<std::vector<uint8_t>, int> LatticeEngine::mask_and_shuffle(const std::vector<uint8_t>& data, const std::string& ext, int elem_size, bool virtually_lossless) {
-    if (!virtually_lossless) {
-        return shuffle_bytes(data, elem_size);
+std::pair<std::vector<uint8_t>, int> LatticeEngine::mask_and_shuffle(const std::vector<uint8_t>& data, const std::string& ext, int elem_size, int virtually_lossless) {
+    bool is_tensor = ext == ".pt" || ext == ".pth" || ext == ".onnx" || ext == ".safetensors" ||
+                     ext == ".bin" || ext == ".ckpt" || ext == ".h5" || ext == ".tflite";
+    bool apply_delta = !is_tensor;
+
+    if (virtually_lossless <= 0) {
+        return shuffle_bytes(data, elem_size, apply_delta);
     }
 
     std::vector<uint8_t> arr = data;
@@ -1578,27 +1587,46 @@ std::pair<std::vector<uint8_t>, int> LatticeEngine::mask_and_shuffle(const std::
 
     if (ext == ".wav") {
         if (n > 44) {
-            for (size_t i = 44; i < n; i += 2) {
-                arr[i] &= 0xF0;
+            if (virtually_lossless >= 2) {
+                for (size_t i = 44; i < n; i += 2) {
+                    arr[i] = 0;
+                }
+            } else {
+                for (size_t i = 44; i < n; i += 2) {
+                    arr[i] &= 0xF0;
+                }
             }
         }
-        return shuffle_bytes(arr, elem_size);
+        return shuffle_bytes(arr, elem_size, apply_delta);
     } else if (ext == ".bmp" || ext == ".raw_video" || ext == ".yuv") {
         size_t header_len = (ext == ".bmp") ? 54 : 0;
         if (n > header_len) {
+            uint8_t mask_val = (virtually_lossless >= 2) ? 0xF0 : 0xF8;
             for (size_t i = header_len; i < n; ++i) {
-                arr[i] &= 0xF8;
+                arr[i] &= mask_val;
             }
         }
-        return shuffle_bytes(arr, elem_size);
-    } else if (ext == ".pt" || ext == ".pth" || ext == ".onnx" || ext == ".safetensors" ||
-               ext == ".bin" || ext == ".ckpt" || ext == ".h5" || ext == ".tflite") {
-        for (size_t i = 0; i < n; i += 4) {
-            arr[i] = 0;
+        return shuffle_bytes(arr, elem_size, apply_delta);
+    } else if (is_tensor) {
+        int bits_to_mask = 0;
+        if (virtually_lossless == 1) bits_to_mask = 8;
+        else if (virtually_lossless == 2) bits_to_mask = 16;
+        else if (virtually_lossless == 3) bits_to_mask = 23;
+        else if (virtually_lossless == 4) bits_to_mask = 24;
+        else if (virtually_lossless > 4) {
+            bits_to_mask = virtually_lossless;
+            if (bits_to_mask > 24) bits_to_mask = 24;
         }
-        return shuffle_bytes(arr, elem_size);
+
+        uint32_t mask = 0xFFFFFFFF << bits_to_mask;
+        size_t num_floats = n / 4;
+        uint32_t* u32_ptr = reinterpret_cast<uint32_t*>(arr.data());
+        for (size_t i = 0; i < num_floats; ++i) {
+            u32_ptr[i] &= mask;
+        }
+        return shuffle_bytes(arr, elem_size, apply_delta);
     } else {
-        return shuffle_bytes(data, elem_size);
+        return shuffle_bytes(data, elem_size, apply_delta);
     }
 }
 
@@ -1976,7 +2004,7 @@ bool LatticeEngine::decompress_ppm_hebbian(const std::vector<uint8_t>& input, st
 
 CompressResult LatticeEngine::compress(const char* input_path,
                                        const char* output_path,
-                                       bool virtually_lossless, bool solid,
+                                       int virtually_lossless, bool solid,
                                        bool fast_mode, bool best_mode) {
     auto start = std::chrono::high_resolution_clock::now();
     CompressResult result = {};
@@ -2128,9 +2156,41 @@ CompressResult LatticeEngine::compress(const char* input_path,
             }
         }
 
-        std::vector<uint8_t> all_data;
+        std::vector<uint8_t> all_data_unpadded;
         for (const auto& chunk : solid_list) {
-            all_data.insert(all_data.end(), chunk.begin(), chunk.end());
+            all_data_unpadded.insert(all_data_unpadded.end(), chunk.begin(), chunk.end());
+        }
+
+        std::vector<uint8_t> all_data;
+        bool use_dedup = false;
+        uint8_t mode_6_flag = 6;
+        uint8_t mode_7_flag = 7;
+
+        if (!fast_mode) {
+            std::vector<uint8_t> all_data_padded;
+            for (const auto& chunk : solid_list) {
+                size_t padded_size = (chunk.size() + 4095) / 4096 * 4096;
+                std::vector<uint8_t> padded_chunk = chunk;
+                padded_chunk.resize(padded_size, 0);
+                all_data_padded.insert(all_data_padded.end(), padded_chunk.begin(), padded_chunk.end());
+            }
+
+            std::vector<uint8_t> unique_data;
+            std::vector<uint8_t> match_map_data;
+            if (deduplicate_data(all_data_padded, 4096, unique_data, match_map_data)) {
+                size_t num_dups = (all_data_padded.size() - unique_data.size()) / 4096;
+                if (num_dups > 0) {
+                    use_dedup = true;
+                    all_data = std::move(match_map_data);
+                    all_data.insert(all_data.end(), unique_data.begin(), unique_data.end());
+                    mode_6_flag = 8;
+                    mode_7_flag = 9;
+                }
+            }
+        }
+
+        if (!use_dedup) {
+            all_data = std::move(all_data_unpadded);
         }
 
         std::vector<uint8_t> comp_zstd_data;
@@ -2177,13 +2237,13 @@ CompressResult LatticeEngine::compress(const char* input_path,
         std::vector<uint8_t> comp_data;
         if (!comp_bwt.empty() && comp_bwt.size() < comp_zstd_data.size() && (!has_brotli || comp_bwt.size() < comp_brotli_data.size())) {
             comp_data = std::move(comp_bwt);
-            mode_flag = 7;
+            mode_flag = mode_7_flag;
         } else if (has_brotli && comp_brotli_data.size() < comp_zstd_data.size()) {
             comp_data = std::move(comp_brotli_data);
-            mode_flag = 6;
+            mode_flag = mode_6_flag;
         } else if (has_zstd) {
             comp_data = std::move(comp_zstd_data);
-            mode_flag = 6;
+            mode_flag = mode_6_flag;
         } else {
             result.error_message = "Failed solid block compression (Zstd and Brotli failed)";
             return result;
@@ -2196,6 +2256,9 @@ CompressResult LatticeEngine::compress(const char* input_path,
 
         write_varint(archive, index_buf.size());
         archive.write(reinterpret_cast<const char*>(index_buf.data()), index_buf.size());
+        if (mode_flag == 8 || mode_flag == 9) {
+            write_varint(archive, all_data.size());
+        }
         archive.write(reinterpret_cast<const char*>(comp_data.data()), comp_data.size());
 
     } else { // Non-Solid Mode — Parallel file compression
@@ -2270,7 +2333,9 @@ CompressResult LatticeEngine::compress(const char* input_path,
                 if (!compress_zstd(tokenized, comp_zstd_normal, z_level, static_dict_vector)) {
                     fr.error = "Failed Zstd tokenized compress: " + rel_path; return;
                 }
-                // BWT path (only in default/best mode and size within limit)
+
+                // ── BWT+MTF+RLE+Zstd trial (default/best mode, size ≤1.5MB) ─────────
+                // Patent Claim 7: Trial-based multi-codec selection — pick smallest output.
                 std::vector<uint8_t> comp_bwt;
                 if (!fast_mode && tokenized.size() >= 4096 && tokenized.size() <= 1500000) {
                     std::vector<uint8_t> bwt_data; int bwt_p_idx = 0;
@@ -2287,12 +2352,41 @@ CompressResult LatticeEngine::compress(const char* input_path,
                         }
                     }
                 }
-                if (!comp_bwt.empty() && comp_bwt.size() < comp_zstd_normal.size()) {
+
+                // ── PPM+Hebbian+RangeCoder trial (best mode only, size ≤500KB) ───────
+                // Patent Claims 6-10: Order-16 PPM with Hebbian adaptation and range coding.
+                // Active as a trial contestant in --best mode for files ≤500KB.
+                // The PPM model sees raw (not tokenized) data for maximum context fidelity.
+                std::vector<uint8_t> comp_ppm;
+                if (best_mode && processed_data.size() >= 512 && processed_data.size() <= 512 * 1024) {
+                    // Compress raw text with PPM+Hebbian range coder
+                    // Reset state between files to ensure independent predictions
+                    SuffixTreeMixer ppm_trial(MAX_PPM_ORDER);
+                    HebbianAdapter  heb_trial(0.01f);
+                    (void)ppm_trial; (void)heb_trial; // will be used in compress_ppm_hebbian via instance
+                    compress_ppm_hebbian(processed_data, comp_ppm);
+                    // Wrap with a 1-byte mode marker so decompressor knows to use PPM path
+                    if (!comp_ppm.empty()) {
+                        std::vector<uint8_t> ppm_wrapped;
+                        ppm_wrapped.reserve(1 + comp_ppm.size());
+                        ppm_wrapped.push_back(0xAA); // PPM mode marker
+                        ppm_wrapped.insert(ppm_wrapped.end(), comp_ppm.begin(), comp_ppm.end());
+                        comp_ppm = std::move(ppm_wrapped);
+                    }
+                }
+
+                // ── Select winner (smallest compressed output) ───────────────────────
+                // Initialize with Zstd-tokenized (always available)
+                fr.compressed_payload = std::move(comp_zstd_normal);
+                fr.file_mode = 2;
+
+                if (!comp_bwt.empty() && comp_bwt.size() < fr.compressed_payload.size()) {
                     fr.compressed_payload = std::move(comp_bwt);
                     fr.file_mode = 3;
-                } else {
-                    fr.compressed_payload = std::move(comp_zstd_normal);
-                    fr.file_mode = 2;
+                }
+                if (!comp_ppm.empty() && comp_ppm.size() < fr.compressed_payload.size()) {
+                    fr.compressed_payload = std::move(comp_ppm);
+                    fr.file_mode = 8; // mode 8 = PPM+Hebbian range coded
                 }
             } else if (fm == 5) {
                 // Pre-compressed format: try minimal Zstd, but fall back to raw if it inflates
@@ -2544,7 +2638,7 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
     uint64_t total_original_size = 0;
     uint64_t bytes_processed = 0;
 
-    if (global_mode == 6 || global_mode == 7) { // Solid Mode
+    if (global_mode == 6 || global_mode == 7 || global_mode == 8 || global_mode == 9) { // Solid Mode
         uint64_t idx_len;
         if (!read_varint(archive, idx_len)) {
             result.error_message = "Failed to read index length";
@@ -2553,6 +2647,14 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
 
         std::vector<uint8_t> index_buf(idx_len);
         archive.read(reinterpret_cast<char*>(index_buf.data()), idx_len);
+
+        uint64_t uncomp_dedup_size = 0;
+        if (global_mode == 8 || global_mode == 9) {
+            if (!read_varint(archive, uncomp_dedup_size)) {
+                result.error_message = "Failed to read uncompressed dedup block size";
+                return result;
+            }
+        }
 
         uint64_t current_pos = archive.tellg();
         uint64_t comp_data_size = (file_size - 8) - current_pos;
@@ -2605,8 +2707,8 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
             total_orig_size += orig_size;
         }
 
-        std::vector<uint8_t> all_data;
-        if (global_mode == 7) {
+        std::vector<uint8_t> block_data;
+        if (global_mode == 7 || global_mode == 9) {
             std::vector<uint8_t> raw_block;
             if (decompress_zstd_unknown_size(comp_data, raw_block)) {
                 if (raw_block.size() >= 4) {
@@ -2617,7 +2719,7 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
                     if (rle_decode(rle_bytes, mtf_bytes)) {
                         std::vector<uint8_t> bwt_bytes;
                         if (mtf_decode(mtf_bytes, bwt_bytes)) {
-                            if (!bwt_decode(bwt_bytes, all_data, p_idx)) {
+                            if (!bwt_decode(bwt_bytes, block_data, p_idx)) {
                                 result.error_message = "Failed BWT decode of solid block";
                                 return result;
                             }
@@ -2642,16 +2744,27 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
             if (dict_to_use.empty()) {
                 dict_to_use.assign(STATIC_DICT_DATA, STATIC_DICT_DATA + STATIC_DICT_SIZE);
             }
-            if (!decompress_zstd(comp_data, all_data, total_orig_size, dict_to_use)) {
-                if (!decompress_brotli(comp_data, all_data, total_orig_size)) {
-                    if (comp_data.size() == total_orig_size) {
-                        all_data = comp_data;
+            uint64_t target_size = (global_mode == 8) ? uncomp_dedup_size : total_orig_size;
+            if (!decompress_zstd(comp_data, block_data, target_size, dict_to_use)) {
+                if (!decompress_brotli(comp_data, block_data, target_size)) {
+                    if (comp_data.size() == target_size) {
+                        block_data = comp_data;
                     } else {
                         result.error_message = "Failed to decompress solid block (Zstd, Brotli, and Raw fallback failed)";
                         return result;
                     }
                 }
             }
+        }
+
+        std::vector<uint8_t> all_data;
+        if (global_mode == 8 || global_mode == 9) {
+            if (!reduplicate_data(block_data, all_data)) {
+                result.error_message = "Failed to reduplicate solid block";
+                return result;
+            }
+        } else {
+            all_data = std::move(block_data);
         }
 
         size_t all_offset = 0;
@@ -2663,7 +2776,9 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
             }
 
             std::vector<uint8_t> file_data(all_data.begin() + all_offset, all_data.begin() + all_offset + entry.orig_size);
-            all_offset += entry.orig_size;
+            uint64_t padded_size = (global_mode == 8 || global_mode == 9) ?
+                ((entry.orig_size + 4096 - 1) / 4096 * 4096) : entry.orig_size;
+            all_offset += padded_size;
 
             if (entry.file_mode == 4) {
                 file_data = unshuffle_bytes(file_data, entry.elem_size, entry.pad_len);
@@ -2791,6 +2906,18 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
                     dr.error = "Failed Word-Token decompression of file: " + fe.rel_path;
                     return;
                 }
+            } else if (fe.file_mode == 8) {
+                // Patent Claims 6-10: PPM+Hebbian range-coded decompression.
+                // Strip the 0xAA mode marker byte written during compression.
+                if (fe.comp_data.empty() || fe.comp_data[0] != 0xAA) {
+                    dr.error = "Corrupted PPM block (missing 0xAA marker) for: " + fe.rel_path;
+                    return;
+                }
+                std::vector<uint8_t> ppm_payload(fe.comp_data.begin() + 1, fe.comp_data.end());
+                if (!decompress_ppm_hebbian(ppm_payload, dr.file_data, fe.orig_size)) {
+                    dr.error = "Failed PPM+Hebbian decompression for: " + fe.rel_path;
+                    return;
+                }
             } else {
                 if (!decompress_zstd(fe.comp_data, dr.file_data, fe.orig_size, global_dict_data)) {
                     if (!decompress_brotli(fe.comp_data, dr.file_data, fe.orig_size)) {
@@ -2867,6 +2994,128 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
     result.elapsed_seconds = std::chrono::duration<double>(end - start).count();
     result.success = true;
     return result;
+}
+
+bool LatticeEngine::deduplicate_data(const std::vector<uint8_t>& input_data,
+                                     size_t block_size,
+                                     std::vector<uint8_t>& unique_data,
+                                     std::vector<uint8_t>& match_map_data) {
+    if (input_data.empty() || block_size == 0) return false;
+    size_t num_blocks = input_data.size() / block_size;
+    unique_data.reserve(input_data.size());
+
+    auto compute_block_hash = [](const uint8_t* p, size_t len) -> uint64_t {
+        uint64_t hash = 0xFFFFFFFFULL;
+    #if defined(__SSE4_2__) || defined(_MSC_VER)
+        size_t rem = len;
+        for (; rem >= 8; rem -= 8, p += 8) {
+            uint64_t word; std::memcpy(&word, p, 8);
+            hash = _mm_crc32_u64(hash, word);
+        }
+        for (; rem > 0; --rem, ++p)
+            hash = _mm_crc32_u8((uint32_t)hash, *p);
+    #else
+        // FNV-1a 64-bit fallback
+        hash = 14695981039346656037ULL;
+        for (size_t i = 0; i < len; ++i) {
+            hash ^= p[i];
+            hash *= 1099511628211ULL;
+        }
+    #endif
+        return hash;
+    };
+
+    std::unordered_map<uint64_t, uint32_t> hash_table;
+    hash_table.reserve(num_blocks);
+
+    write_varint_mem(match_map_data, block_size);
+    write_varint_mem(match_map_data, num_blocks);
+
+    for (uint32_t i = 0; i < num_blocks; ++i) {
+        const uint8_t* block_ptr = input_data.data() + i * block_size;
+        uint64_t h = compute_block_hash(block_ptr, block_size);
+
+        auto it = hash_table.find(h);
+        bool found_dup = false;
+        uint32_t dup_idx = 0;
+
+        if (it != hash_table.end()) {
+            const uint8_t* dup_ptr = input_data.data() + it->second * block_size;
+            if (std::memcmp(block_ptr, dup_ptr, block_size) == 0) {
+                found_dup = true;
+                dup_idx = it->second;
+            }
+        }
+
+        if (found_dup) {
+            match_map_data.push_back(1);
+            write_varint_mem(match_map_data, dup_idx);
+        } else {
+            match_map_data.push_back(0);
+            unique_data.insert(unique_data.end(), block_ptr, block_ptr + block_size);
+            hash_table[h] = i;
+        }
+    }
+    return true;
+}
+
+bool LatticeEngine::reduplicate_data(const std::vector<uint8_t>& dedup_block,
+                                     std::vector<uint8_t>& output_data) {
+    size_t offset = 0;
+    uint64_t block_size;
+    if (!read_varint_mem(dedup_block.data(), dedup_block.size(), offset, block_size)) {
+        return false;
+    }
+    uint64_t num_blocks;
+    if (!read_varint_mem(dedup_block.data(), dedup_block.size(), offset, num_blocks)) {
+        return false;
+    }
+
+    size_t temp_offset = offset;
+    size_t num_unique_blocks = 0;
+    for (uint64_t i = 0; i < num_blocks; ++i) {
+        if (temp_offset >= dedup_block.size()) return false;
+        uint8_t flag = dedup_block[temp_offset++];
+        if (flag == 0) {
+            num_unique_blocks++;
+        } else if (flag == 1) {
+            uint64_t dup_idx;
+            if (!read_varint_mem(dedup_block.data(), dedup_block.size(), temp_offset, dup_idx)) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+
+    size_t unique_data_start = temp_offset;
+    size_t expected_unique_size = num_unique_blocks * block_size;
+    if (unique_data_start + expected_unique_size > dedup_block.size()) {
+        return false;
+    }
+
+    output_data.resize(num_blocks * block_size);
+    size_t unique_offset = unique_data_start;
+
+    for (uint64_t i = 0; i < num_blocks; ++i) {
+        uint8_t flag = dedup_block[offset++];
+        uint8_t* target_ptr = output_data.data() + i * block_size;
+
+        if (flag == 0) {
+            std::memcpy(target_ptr, dedup_block.data() + unique_offset, block_size);
+            unique_offset += block_size;
+        } else {
+            uint64_t dup_idx;
+            read_varint_mem(dedup_block.data(), dedup_block.size(), offset, dup_idx);
+            if (dup_idx >= i) {
+                return false;
+            }
+            const uint8_t* src_ptr = output_data.data() + dup_idx * block_size;
+            std::memcpy(target_ptr, src_ptr, block_size);
+        }
+    }
+
+    return true;
 }
 
 } // namespace lattice

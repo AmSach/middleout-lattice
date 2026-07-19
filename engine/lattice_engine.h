@@ -737,12 +737,12 @@ public:
      *
      * @param input_path         Path to input file or directory
      * @param output_path        Path for the output .lattice archive
-     * @param virtually_lossless If true, apply mantissa masking (Patent Claim 4)
+     * @param virtually_lossless If non-zero, apply mantissa masking (Patent Claim 4)
      * @param solid              If true, share dictionary across files
      * @return CompressResult with statistics and success status
      */
      CompressResult compress(const char* input_path, const char* output_path,
-                             bool virtually_lossless = false, bool solid = false,
+                             int virtually_lossless = 0, bool solid = false,
                              bool fast_mode = false, bool best_mode = false);
 
     /**
@@ -784,14 +784,14 @@ private:
      * @return True on success
      */
     bool compress_tensor(const std::vector<uint8_t>& data, int element_size,
-                         bool vl_mode, std::vector<uint8_t>& out_compressed);
+                         int vl_mode, std::vector<uint8_t>& out_compressed);
 
     bool tokenize_code(const std::vector<uint8_t>& input, std::vector<uint8_t>& output);
     bool detokenize_code(const std::vector<uint8_t>& input, std::vector<uint8_t>& output);
-    std::pair<std::vector<uint8_t>, int> shuffle_bytes(const std::vector<uint8_t>& data, int element_size);
+    std::pair<std::vector<uint8_t>, int> shuffle_bytes(const std::vector<uint8_t>& data, int element_size, bool apply_delta = false);
     std::vector<uint8_t> unshuffle_bytes(const std::vector<uint8_t>& data, int element_size, int pad_len);
-    std::pair<int, int> choose_file_mode(const std::string& full_path, const std::string& rel_path, bool virtually_lossless);
-    std::pair<std::vector<uint8_t>, int> mask_and_shuffle(const std::vector<uint8_t>& data, const std::string& ext, int elem_size, bool virtually_lossless);
+    std::pair<int, int> choose_file_mode(const std::string& full_path, const std::string& rel_path, int virtually_lossless);
+    std::pair<std::vector<uint8_t>, int> mask_and_shuffle(const std::vector<uint8_t>& data, const std::string& ext, int elem_size, int virtually_lossless);
     bool compress_zstd(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, int level, const std::vector<uint8_t>& dict = {});
     bool decompress_zstd(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, size_t original_size, const std::vector<uint8_t>& dict = {});
     bool decompress_zstd_unknown_size(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, const std::vector<uint8_t>& dict = {});
@@ -889,6 +889,20 @@ private:
      * @return True on success
      */
     static bool read_varint(std::istream& in, uint64_t& value);
+
+    /**
+     * @brief Deduplicates a block of data using block-level hashing.
+     */
+    bool deduplicate_data(const std::vector<uint8_t>& input_data,
+                          size_t block_size,
+                          std::vector<uint8_t>& unique_data,
+                          std::vector<uint8_t>& match_map_data);
+
+    /**
+     * @brief Reconstructs deduplicated block.
+     */
+    bool reduplicate_data(const std::vector<uint8_t>& dedup_block,
+                          std::vector<uint8_t>& output_data);
 
     /**
      * @brief Compute CRC-32 checksum of a data buffer.

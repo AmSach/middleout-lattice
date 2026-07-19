@@ -53,6 +53,96 @@ def _write_varint(stream, val):
             stream.write(bytes([tobytes]))
             break
 
+# Castagnoli CRC-32C table
+_CRC32C_TABLE = []
+for i in range(256):
+    crc = i
+    for _ in range(8):
+        if crc & 1:
+            crc = (crc >> 1) ^ 0x82F63B78
+        else:
+            crc >>= 1
+    _CRC32C_TABLE.append(crc)
+
+def _crc32c(data):
+    crc = 0xFFFFFFFF
+    for b in data:
+        crc = (crc >> 8) ^ _CRC32C_TABLE[(crc ^ b) & 0xFF]
+    return crc ^ 0xFFFFFFFF
+
+def _deduplicate_data(input_data, block_size=4096):
+    num_blocks = len(input_data) // block_size
+    unique_data = io.BytesIO()
+    match_map = io.BytesIO()
+    
+    _write_varint(match_map, block_size)
+    _write_varint(match_map, num_blocks)
+    
+    hash_table = {}
+    
+    for i in range(num_blocks):
+        block = input_data[i*block_size : (i+1)*block_size]
+        h = hash(block)
+        
+        found_dup = False
+        dup_idx = 0
+        if h in hash_table:
+            for candidate_idx in hash_table[h]:
+                cand_block = input_data[candidate_idx*block_size : (candidate_idx+1)*block_size]
+                if block == cand_block:
+                    found_dup = True
+                    dup_idx = candidate_idx
+                    break
+        
+        if found_dup:
+            match_map.write(b"\x01")
+            _write_varint(match_map, dup_idx)
+        else:
+            match_map.write(b"\x00")
+            unique_data.write(block)
+            if h not in hash_table:
+                hash_table[h] = []
+            hash_table[h].append(i)
+            
+    return unique_data.getvalue(), match_map.getvalue()
+
+def _reduplicate_data(dedup_block):
+    stream = io.BytesIO(dedup_block)
+    block_size = _read_varint(stream)
+    num_blocks = _read_varint(stream)
+    
+    flags = []
+    num_unique = 0
+    for _ in range(num_blocks):
+        flag = stream.read(1)[0]
+        if flag == 0:
+            flags.append((0, None))
+            num_unique += 1
+        elif flag == 1:
+            dup_idx = _read_varint(stream)
+            flags.append((1, dup_idx))
+        else:
+            raise ValueError("Corrupted deduplication flags")
+            
+    unique_data_start = stream.tell()
+    unique_data = stream.read()
+    
+    if len(unique_data) < num_unique * block_size:
+        raise ValueError("Missing unique block data")
+        
+    output_blocks = []
+    unique_offset = 0
+    
+    for i in range(num_blocks):
+        flag, dup_idx = flags[i]
+        if flag == 0:
+            output_blocks.append(unique_data[unique_offset : unique_offset + block_size])
+            unique_offset += block_size
+        else:
+            output_blocks.append(output_blocks[dup_idx])
+            
+    return b"".join(output_blocks)
+
 def tokenize_code(data):
     try:
         data.decode("ascii")
@@ -233,7 +323,7 @@ def detokenize_words(data):
             i += 1
     return bytes(output)
 
-def shuffle_bytes(data, element_size):
+def shuffle_bytes(data, element_size, apply_delta=True):
     n = len(data)
     if n == 0:
         return b"", 0
@@ -241,31 +331,59 @@ def shuffle_bytes(data, element_size):
     padded_data = data + b'\x00' * pad_len
     arr = np.frombuffer(padded_data, dtype=np.uint8)
     reshaped = arr.reshape(-1, element_size)
-    shuffled = reshaped.T.tobytes()
-    # Emulate the prefix behavior
+    
+    # Reverse column ordering: exponents first, lowest mantissa last
+    shuffled_arr = reshaped[:, ::-1].T.copy()
+    
+    delta_applied = False
+    if apply_delta and element_size >= 2 and shuffled_arr.shape[1] >= 4:
+        # Apply delta encoding using np.diff
+        shuffled_arr = np.diff(shuffled_arr, axis=1, prepend=0).astype(np.uint8)
+        delta_applied = True
+        
+    shuffled = shuffled_arr.tobytes()
+    
     if element_size == 1:
         prefix = bytes([2, 2])
     elif element_size == 2:
-        prefix = bytes([2, 2])
+        prefix = bytes([2, 1 if delta_applied else 0])
     elif element_size == 3:
-        prefix = bytes([3, 3, 3])
+        prefix = bytes([3, 1 if delta_applied else 0, 0])
     elif element_size == 4:
-        prefix = bytes([4, 0, 0, 0])
+        prefix = bytes([4, 1 if delta_applied else 0, 0, 0])
     else:
         prefix = b""
+        
     return prefix + shuffled, pad_len
 
 def unshuffle_bytes(data, element_size, pad_len):
     if len(data) == 0:
         return b""
+    offset = 0
     if element_size == 1 or element_size == 2:
-        data = data[2:]
+        offset = 2
     elif element_size == 3:
-        data = data[3:]
+        offset = 3
     elif element_size == 4:
-        data = data[4:]
-    arr = np.frombuffer(data, dtype=np.uint8)
-    unshuffled = arr.reshape(element_size, -1).T.tobytes()
+        offset = 4
+        
+    if len(data) <= offset:
+        return b""
+        
+    prefix = data[:offset]
+    payload = data[offset:]
+    
+    arr = np.frombuffer(payload, dtype=np.uint8)
+    reshaped = arr.reshape(element_size, -1).copy()
+    
+    delta_applied = (element_size >= 2 and offset >= 2 and prefix[1] == 1)
+    if delta_applied and reshaped.shape[1] >= 4:
+        # Undo delta encoding using np.cumsum
+        reshaped = np.cumsum(reshaped, axis=1, dtype=np.uint8)
+        
+    # Reverse the row index (which represents columns) to restore original layout
+    unshuffled = reshaped[::-1].T.tobytes()
+    
     if pad_len > 0:
         unshuffled = unshuffled[:-pad_len]
     return unshuffled
@@ -289,33 +407,56 @@ def choose_file_mode(full_path, rel_path, virtually_lossless=False):
     else:
         return 0, 1
 
-def mask_and_shuffle(data, ext, elem_size, virtually_lossless=False):
-    if not virtually_lossless:
-        return shuffle_bytes(data, elem_size)
-        
-    arr = np.frombuffer(data, dtype=np.uint8).copy()
-    n = len(arr)
+def mask_and_shuffle(data, ext, elem_size, virtually_lossless=0):
+    is_tensor = ext in ('.pt', '.pth', '.onnx', '.safetensors', '.bin', '.ckpt', '.h5', '.tflite')
+    apply_delta = not is_tensor
     
+    vl_level = int(virtually_lossless) if isinstance(virtually_lossless, (int, bool)) else 0
+    if vl_level <= 0:
+        return shuffle_bytes(data, elem_size, apply_delta)
+        
     if ext == '.wav':
+        arr = np.frombuffer(data, dtype=np.uint8).copy()
+        n = len(arr)
         if n > 44:
-            arr[44::2] &= 0xF0
-        return shuffle_bytes(arr.tobytes(), elem_size)
+            if vl_level >= 2:
+                arr[44::2] = 0
+            else:
+                arr[44::2] &= 0xF0
+        return shuffle_bytes(arr.tobytes(), elem_size, apply_delta)
     elif ext in ('.bmp', '.raw_video', '.yuv'):
+        arr = np.frombuffer(data, dtype=np.uint8).copy()
+        n = len(arr)
         header_len = 54 if ext == '.bmp' else 0
         if n > header_len:
-            arr[header_len:] &= 0xF8
-        return shuffle_bytes(arr.tobytes(), elem_size)
-    elif ext in ('.pt', '.pth', '.onnx', '.safetensors', '.bin', '.ckpt', '.h5', '.tflite'):
-        arr[0::4] = 0
-        return shuffle_bytes(arr.tobytes(), elem_size)
+            mask_val = 0xF0 if vl_level >= 2 else 0xF8
+            arr[header_len:] &= mask_val
+        return shuffle_bytes(arr.tobytes(), elem_size, apply_delta)
+    elif is_tensor:
+        if vl_level == 1:
+            bits_to_mask = 8
+        elif vl_level == 2:
+            bits_to_mask = 16
+        elif vl_level == 3:
+            bits_to_mask = 23
+        elif vl_level == 4:
+            bits_to_mask = 24
+        else:
+            bits_to_mask = min(vl_level, 24)
+            
+        arr_u32 = np.frombuffer(data, dtype=np.uint32).copy()
+        mask = np.uint32((0xFFFFFFFF << bits_to_mask) & 0xFFFFFFFF)
+        arr_u32 &= mask
+        return shuffle_bytes(arr_u32.tobytes(), elem_size, apply_delta)
     else:
-        return shuffle_bytes(data, elem_size)
+        return shuffle_bytes(data, elem_size, apply_delta)
 
 class LatticeArchiveEngine:
     MAGIC = b"LAT!"
+    FORMAT_VERSION = 1
     
     @staticmethod
-    def compress(src_path, output_archive_path, virtually_lossless=False, solid=True, progress_callback=None):
+    def compress(src_path, output_archive_path, virtually_lossless=0, solid=True, progress_callback=None):
         t0 = time.perf_counter()
         is_dir = os.path.isdir(src_path)
         files_to_pack = []
@@ -366,6 +507,7 @@ class LatticeArchiveEngine:
         
         with open(output_archive_path, "wb") as arch:
             arch.write(LatticeArchiveEngine.MAGIC)
+            arch.write(struct.pack("B", LatticeArchiveEngine.FORMAT_VERSION))
             _write_varint(arch, len(files_to_pack))
             
             mode_flag = 6 if solid else 5
@@ -419,7 +561,26 @@ class LatticeArchiveEngine:
                     if progress_callback:
                         progress_callback(idx, len(files_to_pack), rel_path, bytes_processed)
                 
-                all_data = b"".join(solid_list)
+                all_data_unpadded = b"".join(solid_list)
+                
+                solid_list_padded = []
+                for chunk in solid_list:
+                    padded_size = (len(chunk) + 4095) // 4096 * 4096
+                    solid_list_padded.append(chunk + b"\x00" * (padded_size - len(chunk)))
+                all_data_padded = b"".join(solid_list_padded)
+                
+                unique_data, match_map_data = _deduplicate_data(all_data_padded, 4096)
+                num_dups = (len(all_data_padded) - len(unique_data)) // 4096
+                
+                use_dedup = num_dups > 0
+                if use_dedup:
+                    all_data = match_map_data + unique_data
+                    mode_6_flag = 8
+                    mode_7_flag = 9
+                else:
+                    all_data = all_data_unpadded
+                    mode_6_flag = 6
+                    mode_7_flag = 7
                 
                 dict_to_use = global_dict_data if global_dict_data else STATIC_DICT
                 comp_zstd = b""
@@ -445,10 +606,10 @@ class LatticeArchiveEngine:
                 
                 if comp_bwt and len(comp_bwt) < len(comp_zstd):
                     comp_data = comp_bwt
-                    mode_flag = 7
+                    mode_flag = mode_7_flag
                 else:
                     comp_data = comp_zstd
-                    mode_flag = 6
+                    mode_flag = mode_6_flag
                 
                 curr_pos = arch.tell()
                 arch.seek(mode_flag_pos)
@@ -457,6 +618,8 @@ class LatticeArchiveEngine:
                     
                 _write_varint(arch, len(index_buf.getvalue()))
                 arch.write(index_buf.getvalue())
+                if mode_flag in (8, 9):
+                    _write_varint(arch, len(all_data))
                 arch.write(comp_data)
                 
             else:
@@ -510,7 +673,7 @@ class LatticeArchiveEngine:
                             file_mode = 2
                     elif file_mode == 4:
                         if zstd:
-                            z_comp = zstd.ZstdCompressor(level=19)
+                            z_comp = zstd.ZstdCompressor(level=22)
                             compressed_payload = z_comp.compress(processed_data)
                         elif brotli:
                             compressed_payload = brotli.compress(processed_data, quality=4)
@@ -543,7 +706,7 @@ class LatticeArchiveEngine:
         # Integrity footer
         with open(output_archive_path, "rb") as f:
             payload = f.read()
-        crc = zlib.crc32(payload) & 0xFFFFFFFF
+        crc = _crc32c(payload)
         with open(output_archive_path, "ab") as f:
             f.write(b"LCRC" + struct.pack("<I", crc))
             
@@ -560,7 +723,7 @@ class LatticeArchiveEngine:
         
         stored_crc = struct.unpack("<I", raw[-4:])[0]
         payload = raw[:-8]
-        computed_crc = zlib.crc32(payload) & 0xFFFFFFFF
+        computed_crc = _crc32c(payload)
         if stored_crc != computed_crc:
             raise ValueError(f"INTEGRITY FAILURE: CRC32 mismatch. Expected {stored_crc}, got {computed_crc}")
             
@@ -568,6 +731,10 @@ class LatticeArchiveEngine:
         magic = stream.read(4)
         if magic != LatticeArchiveEngine.MAGIC:
             raise ValueError("Invalid magic header")
+        
+        archive_version = struct.unpack("B", stream.read(1))[0]
+        if archive_version > LatticeArchiveEngine.FORMAT_VERSION:
+            raise ValueError(f"Archive format version {archive_version} is newer than this engine (v{LatticeArchiveEngine.FORMAT_VERSION}). Please update Lattice.")
             
         num_files = _read_varint(stream)
         global_mode = struct.unpack("B", stream.read(1))[0]
@@ -584,34 +751,44 @@ class LatticeArchiveEngine:
         bytes_processed = 0
         os.makedirs(dest_dir, exist_ok=True)
         
-        if global_mode == 6 or global_mode == 7:
+        if global_mode in (6, 7, 8, 9):
             idx_len = _read_varint(stream)
             idx_data = stream.read(idx_len)
+            
+            uncomp_dedup_size = 0
+            if global_mode in (8, 9):
+                uncomp_dedup_size = _read_varint(stream)
+                
             comp_data = stream.read()
             
             # Decompress solid block
             try:
-                if global_mode == 7:
+                if global_mode in (7, 9):
                     raw_block = zstd.ZstdDecompressor().decompress(comp_data)
                     p_idx = struct.unpack("<I", raw_block[:4])[0]
                     rle_bytes = raw_block[4:]
                     from middleout_lattice.transforms import fast_ibwt, mtf_decode, rle_decode
                     mtf_bytes = rle_decode(rle_bytes)
                     bwt_bytes = mtf_decode(mtf_bytes)
-                    all_data = fast_ibwt(bwt_bytes, p_idx)
+                    block_data = fast_ibwt(bwt_bytes, p_idx)
                 else:
                     if z_dctx:
-                        all_data = z_dctx.decompress(comp_data)
+                        block_data = z_dctx.decompress(comp_data)
                     elif zstd:
-                        all_data = zstd.ZstdDecompressor().decompress(comp_data)
+                        block_data = zstd.ZstdDecompressor().decompress(comp_data)
                     else:
-                        all_data = comp_data
+                        block_data = comp_data
             except Exception:
                 try:
-                    all_data = brotli.decompress(comp_data)
+                    block_data = brotli.decompress(comp_data)
                 except Exception:
-                    all_data = comp_data
-                    
+                    block_data = comp_data
+            
+            if global_mode in (8, 9):
+                all_data = _reduplicate_data(block_data)
+            else:
+                all_data = block_data
+                
             idx_stream = io.BytesIO(idx_data)
             all_stream = io.BytesIO(all_data)
             
@@ -626,6 +803,10 @@ class LatticeArchiveEngine:
                 file_mode = (pk >> 5) & 0x07
                 
                 file_data = all_stream.read(orig_size)
+                if global_mode in (8, 9):
+                    padded_size = (orig_size + 4095) // 4096 * 4096
+                    if padded_size > orig_size:
+                        all_stream.read(padded_size - orig_size) # Skip padding bytes
                 
                 if file_mode == 4:
                     file_data = unshuffle_bytes(file_data, elem_size, pad_len)
