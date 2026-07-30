@@ -1577,6 +1577,28 @@ std::pair<int, int> LatticeEngine::choose_file_mode(const std::string& full_path
         ext == ".tex" || ext == ".rst" || ext == ".lua" || ext == ".php" || ext == ".pl") {
         return {2, 1}; // Route to Word-Token Coder mode
     } else {
+        // Content-sniff unknown or .bin files
+        if (!full_path.empty() && fs::exists(full_path)) {
+            std::ifstream sf(full_path, std::ios::binary);
+            if (sf.is_open()) {
+                char sbuf[512];
+                sf.read(sbuf, 512);
+                std::streamsize sg = sf.gcount();
+                if (sg > 0) {
+                    size_t printable = 0;
+                    for (std::streamsize k = 0; k < sg; ++k) {
+                        uint8_t b = static_cast<uint8_t>(sbuf[k]);
+                        if ((b >= 32 && b <= 126) || b == 9 || b == 10 || b == 13) {
+                            printable++;
+                        }
+                    }
+                    if (static_cast<double>(printable) / static_cast<double>(sg) > 0.85) {
+                        return {2, 1}; // Treat ASCII text as text mode 2
+                    }
+                }
+            }
+        }
+        if (ext == ".bin") return {4, 4};
         return {0, 1};
     }
 }
