@@ -592,7 +592,14 @@ SuffixTreeMixer::SuffixTreeMixer(int max_order)
     : m_max_order(std::min(max_order, MAX_PPM_ORDER)) {}
 
 uint64_t SuffixTreeMixer::context_hash(const uint8_t* data, int len, int order) {
-    // Patent Claim 6: FNV-1a hash for O(1) context lookup (right-to-left)
+#if defined(__SSE4_2__) || defined(_MSC_VER)
+    uint64_t hash = 0xFFFFFFFFULL;
+    for (int i = len - 1; i >= 0; i--) {
+        hash = _mm_crc32_u8(static_cast<uint32_t>(hash), data[i]);
+    }
+    hash = _mm_crc32_u64(hash, static_cast<uint64_t>(order));
+    return hash;
+#else
     uint64_t hash = 0xcbf29ce484222325ULL; // FNV offset basis
     for (int i = len - 1; i >= 0; i--) {
         hash ^= data[i];
@@ -601,6 +608,7 @@ uint64_t SuffixTreeMixer::context_hash(const uint8_t* data, int len, int order) 
     hash ^= static_cast<uint64_t>(order);
     hash *= 0x100000001b3ULL;
     return hash;
+#endif
 }
 
 int SuffixTreeMixer::predict(const uint8_t* context, int context_len,
@@ -2247,6 +2255,18 @@ CompressResult LatticeEngine::compress(const char* input_path,
             }
         }
 
+        // Candidate 5: Native Order-16 PPM + Hebbian Range Coder
+        if (!fast_mode && all_data.size() >= 256 && all_data.size() <= 2 * 1024 * 1024) {
+            std::vector<uint8_t> comp_ppm;
+            if (compress_ppm_hebbian(all_data, comp_ppm)) {
+                std::vector<uint8_t> ppm_wrapped;
+                ppm_wrapped.reserve(1 + comp_ppm.size());
+                ppm_wrapped.push_back(0xAA); // PPM mode marker
+                ppm_wrapped.insert(ppm_wrapped.end(), comp_ppm.begin(), comp_ppm.end());
+                candidates.push_back({ppm_wrapped.size(), std::move(ppm_wrapped), mode_6_flag});
+            }
+        }
+
         if (candidates.empty()) {
             result.error_message = "Failed solid block compression (all backends failed)";
             return result;
@@ -2368,7 +2388,7 @@ CompressResult LatticeEngine::compress(const char* input_path,
                 // Active as a trial contestant in --best mode for files ≤500KB.
                 // The PPM model sees raw (not tokenized) data for maximum context fidelity.
                 std::vector<uint8_t> comp_ppm;
-                if (best_mode && processed_data.size() >= 512 && processed_data.size() <= 512 * 1024) {
+                if (!fast_mode && processed_data.size() >= 256 && processed_data.size() <= 5 * 1024 * 1024) {
                     // Compress raw text with PPM+Hebbian range coder
                     // Reset state between files to ensure independent predictions
                     SuffixTreeMixer ppm_trial(MAX_PPM_ORDER);
