@@ -2193,31 +2193,41 @@ CompressResult LatticeEngine::compress(const char* input_path,
             all_data = std::move(all_data_unpadded);
         }
 
-        std::vector<uint8_t> comp_zstd_data;
-        int zstd_level;
-        if (fast_mode) {
-            zstd_level = 1;
-        } else if (best_mode) {
-            zstd_level = (all_data.size() < 20 * 1024 * 1024) ? 22 : 17;
-        } else {
-            zstd_level = 9; // Good default ratio
-        }
-        
+        struct Candidate {
+            size_t size;
+            std::vector<uint8_t> payload;
+            uint8_t mode;
+        };
+        std::vector<Candidate> candidates;
+
+        // Candidate 1: Zstd level 22 / 9 with static/global dictionary
+        int zstd_lvl = fast_mode ? 1 : (best_mode ? 22 : 19);
         std::vector<uint8_t> dict_to_use = global_dict_data;
         if (dict_to_use.empty()) {
             dict_to_use.assign(STATIC_DICT_DATA, STATIC_DICT_DATA + STATIC_DICT_SIZE);
         }
-        bool has_zstd = compress_zstd(all_data, comp_zstd_data, zstd_level, dict_to_use);
-
-        std::vector<uint8_t> comp_brotli_data;
-        bool has_brotli = false;
-        if (!fast_mode && all_data.size() < 30 * 1024 * 1024) { // Skip Brotli in fast mode
-            int brotli_quality = best_mode ? ((all_data.size() < 2 * 1024 * 1024) ? 11 : 9) : 7;
-            has_brotli = compress_brotli(all_data, comp_brotli_data, brotli_quality);
+        std::vector<uint8_t> comp_zstd_dict;
+        if (compress_zstd(all_data, comp_zstd_dict, zstd_lvl, dict_to_use)) {
+            candidates.push_back({comp_zstd_dict.size(), std::move(comp_zstd_dict), mode_6_flag});
         }
 
-        std::vector<uint8_t> comp_bwt;
-        if (!fast_mode && all_data.size() >= 4096 && all_data.size() <= 1500000) { // Skip BWT in fast mode
+        // Candidate 2: Zstd level 22 / 19 raw (without dictionary)
+        std::vector<uint8_t> comp_zstd_raw;
+        if (compress_zstd(all_data, comp_zstd_raw, zstd_lvl)) {
+            candidates.push_back({comp_zstd_raw.size(), std::move(comp_zstd_raw), mode_6_flag});
+        }
+
+        // Candidate 3: Brotli quality 11 / 9
+        if (!fast_mode && all_data.size() < 50 * 1024 * 1024) {
+            int b_qual = best_mode ? 11 : 9;
+            std::vector<uint8_t> comp_brotli;
+            if (compress_brotli(all_data, comp_brotli, b_qual)) {
+                candidates.push_back({comp_brotli.size(), std::move(comp_brotli), mode_6_flag});
+            }
+        }
+
+        // Candidate 4: BWT + MTF + RLE + Zstd-22
+        if (!fast_mode && all_data.size() >= 4096 && all_data.size() <= 1500000) {
             std::vector<uint8_t> bwt_data;
             int bwt_p_idx = 0;
             if (bwt_encode(all_data, bwt_data, bwt_p_idx)) {
@@ -2228,26 +2238,26 @@ CompressResult LatticeEngine::compress(const char* input_path,
                         std::vector<uint8_t> bwt_payload(4);
                         std::memcpy(bwt_payload.data(), &bwt_p_idx, 4);
                         bwt_payload.insert(bwt_payload.end(), rle_data.begin(), rle_data.end());
-                        compress_zstd(bwt_payload, comp_bwt, best_mode ? 22 : 6);
+                        std::vector<uint8_t> comp_bwt;
+                        if (compress_zstd(bwt_payload, comp_bwt, zstd_lvl)) {
+                            candidates.push_back({comp_bwt.size(), std::move(comp_bwt), mode_7_flag});
+                        }
                     }
                 }
             }
         }
 
-        std::vector<uint8_t> comp_data;
-        if (!comp_bwt.empty() && comp_bwt.size() < comp_zstd_data.size() && (!has_brotli || comp_bwt.size() < comp_brotli_data.size())) {
-            comp_data = std::move(comp_bwt);
-            mode_flag = mode_7_flag;
-        } else if (has_brotli && comp_brotli_data.size() < comp_zstd_data.size()) {
-            comp_data = std::move(comp_brotli_data);
-            mode_flag = mode_6_flag;
-        } else if (has_zstd) {
-            comp_data = std::move(comp_zstd_data);
-            mode_flag = mode_6_flag;
-        } else {
-            result.error_message = "Failed solid block compression (Zstd and Brotli failed)";
+        if (candidates.empty()) {
+            result.error_message = "Failed solid block compression (all backends failed)";
             return result;
         }
+
+        std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+            return a.size < b.size;
+        });
+
+        std::vector<uint8_t> comp_data = std::move(candidates[0].payload);
+        mode_flag = candidates[0].mode;
 
         std::streampos curr_pos = archive.tellp();
         archive.seekp(mode_flag_pos);

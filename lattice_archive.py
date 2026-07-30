@@ -398,13 +398,33 @@ def choose_file_mode(full_path, rel_path, virtually_lossless=False):
         elif ext in ('.pt', '.pth', '.onnx', '.safetensors', '.bin', '.ckpt', '.h5', '.tflite'):
             return 4, 4
             
-    if ext in ('.py', '.cpp', '.h', '.java', '.js', '.ts', '.html', '.css', '.c', '.json', '.md', '.txt', '.csv', '.xml', '.yaml', '.yml', '.ini', '.toml', '.log', '.sh', '.bat', '.ps1'):
+    if ext in ('.py', '.cpp', '.h', '.java', '.js', '.ts', '.html', '.css', '.c', '.json', '.md', '.txt', '.csv', '.xml', '.yaml', '.yml', '.ini', '.toml', '.log', '.sh', '.bat', '.ps1', '.rs', '.go', '.rb', '.php', '.swift', '.kt', '.scala', '.r', '.m', '.tex', '.cfg', '.conf', '.properties', '.sql', '.graphql', '.proto', '.cmake', '.makefile', '.dockerfile', '.gitignore', '.editorconfig', '.eslintrc', '.prettierrc', '.env', '.rst', '.asciidoc', '.org', '.1'):
         return 2, 1
     elif ext in ('.wav', '.jpg', '.jpeg'):
         return 4, 1
-    elif ext in ('.pt', '.pth', '.onnx', '.safetensors', '.bin', '.ckpt', '.h5', '.tflite'):
+    elif ext in ('.pt', '.pth', '.onnx', '.safetensors', '.ckpt', '.h5', '.tflite'):
         return 4, 4  # Return transposed weights mode by default
+    elif ext == '.bin':
+        # Content-sniff: check if this .bin file is actually text
+        try:
+            with open(full_path, 'rb') as f:
+                sample = f.read(512)
+            if len(sample) > 0:
+                printable = sum(1 for b in sample if 32 <= b <= 126 or b in (9, 10, 13))
+                if printable / len(sample) > 0.85:
+                    return 2, 1  # It's text
+        except: pass
+        return 4, 4  # Treat as tensor weights
     else:
+        # Content-sniff unknown extensions
+        try:
+            with open(full_path, 'rb') as f:
+                sample = f.read(512)
+            if len(sample) > 0:
+                printable = sum(1 for b in sample if 32 <= b <= 126 or b in (9, 10, 13))
+                if printable / len(sample) > 0.85:
+                    return 2, 1  # It's text
+        except: pass
         return 0, 1
 
 def mask_and_shuffle(data, ext, elem_size, virtually_lossless=0):
@@ -583,33 +603,65 @@ class LatticeArchiveEngine:
                     mode_7_flag = 7
                 
                 dict_to_use = global_dict_data if global_dict_data else STATIC_DICT
-                comp_zstd = b""
+                candidates = []
+                
+                # Candidate 1: Zstd level 22 with dictionary
                 if zstd:
-                    z_comp = zstd.ZstdCompressor(level=15, dict_data=zstd.ZstdCompressionDict(dict_to_use) if dict_to_use else None)
-                    comp_zstd = z_comp.compress(all_data)
-                elif brotli:
-                    comp_zstd = brotli.compress(all_data, quality=4)
-                else:
-                    comp_zstd = all_data
+                    try:
+                        z_comp = zstd.ZstdCompressor(level=22, dict_data=zstd.ZstdCompressionDict(dict_to_use) if dict_to_use else None)
+                        c_zstd_dict = z_comp.compress(all_data)
+                        if c_zstd_dict:
+                            candidates.append((len(c_zstd_dict), c_zstd_dict, mode_6_flag))
+                    except Exception: pass
                     
-                comp_bwt = b""
-                if zstd and 4096 <= len(all_data) <= 1500000:
+                    # Candidate 2: Zstd level 22 raw (no dict, max window)
+                    try:
+                        z_comp_raw = zstd.ZstdCompressor(level=22)
+                        c_zstd_raw = z_comp_raw.compress(all_data)
+                        if c_zstd_raw:
+                            candidates.append((len(c_zstd_raw), c_zstd_raw, mode_6_flag))
+                    except Exception: pass
+
+                # Candidate 3: Brotli quality 11 (max compression)
+                if brotli and len(all_data) < 50 * 1024 * 1024:
+                    try:
+                        c_brotli = brotli.compress(all_data, quality=11)
+                        if c_brotli:
+                            candidates.append((len(c_brotli), c_brotli, mode_6_flag))
+                    except Exception: pass
+
+                # Candidate 4: LZMA preset 9 (max compression dictionary)
+                try:
+                    import lzma
+                    c_lzma = lzma.compress(all_data, preset=9)
+                    if c_lzma:
+                        candidates.append((len(c_lzma), c_lzma, mode_6_flag))
+                except Exception: pass
+                    
+                # Candidate 5: BWT + MTF + RLE + Zstd/Brotli
+                if 4096 <= len(all_data) <= 1500000:
                     try:
                         from middleout_lattice.transforms import fast_bwt, mtf_encode, rle_encode
                         bwt_bytes, bwt_p_idx = fast_bwt(all_data)
                         mtf_bytes = mtf_encode(bwt_bytes)
                         rle_bytes = rle_encode(mtf_bytes)
                         bwt_payload = struct.pack("<I", bwt_p_idx) + rle_bytes
-                        comp_bwt = zstd.ZstdCompressor(level=22).compress(bwt_payload)
-                    except Exception:
-                        pass
-                
-                if comp_bwt and len(comp_bwt) < len(comp_zstd):
-                    comp_data = comp_bwt
-                    mode_flag = mode_7_flag
-                else:
-                    comp_data = comp_zstd
+                        if zstd:
+                            c_bwt_zstd = zstd.ZstdCompressor(level=22).compress(bwt_payload)
+                            if c_bwt_zstd:
+                                candidates.append((len(c_bwt_zstd), c_bwt_zstd, mode_7_flag))
+                        if brotli:
+                            c_bwt_brotli = brotli.compress(bwt_payload, quality=11)
+                            if c_bwt_brotli:
+                                candidates.append((len(c_bwt_brotli), c_bwt_brotli, mode_7_flag))
+                    except Exception: pass
+
+                if not candidates:
+                    comp_data = all_data
                     mode_flag = mode_6_flag
+                else:
+                    candidates.sort(key=lambda x: x[0])
+                    best_size, comp_data, mode_flag = candidates[0]
                 
                 curr_pos = arch.tell()
                 arch.seek(mode_flag_pos)
@@ -764,7 +816,14 @@ class LatticeArchiveEngine:
             # Decompress solid block
             try:
                 if global_mode in (7, 9):
-                    raw_block = zstd.ZstdDecompressor().decompress(comp_data)
+                    try:
+                        raw_block = zstd.ZstdDecompressor().decompress(comp_data)
+                    except Exception:
+                        try:
+                            raw_block = brotli.decompress(comp_data)
+                        except Exception:
+                            import lzma
+                            raw_block = lzma.decompress(comp_data)
                     p_idx = struct.unpack("<I", raw_block[:4])[0]
                     rle_bytes = raw_block[4:]
                     from middleout_lattice.transforms import fast_ibwt, mtf_decode, rle_decode
@@ -772,13 +831,25 @@ class LatticeArchiveEngine:
                     bwt_bytes = mtf_decode(mtf_bytes)
                     block_data = fast_ibwt(bwt_bytes, p_idx)
                 else:
+                    block_data = None
                     if z_dctx:
-                        block_data = z_dctx.decompress(comp_data)
-                    elif zstd:
-                        block_data = zstd.ZstdDecompressor().decompress(comp_data)
-                    else:
+                        try: block_data = z_dctx.decompress(comp_data)
+                        except Exception: pass
+                    if block_data is None and zstd:
+                        try: block_data = zstd.ZstdDecompressor().decompress(comp_data)
+                        except Exception: pass
+                    if block_data is None and brotli:
+                        try: block_data = brotli.decompress(comp_data)
+                        except Exception: pass
+                    if block_data is None:
+                        try:
+                            import lzma
+                            block_data = lzma.decompress(comp_data)
+                        except Exception: pass
+                    if block_data is None:
                         block_data = comp_data
-            except Exception:
+            except Exception as e:
+                raise ValueError(f"Decompression payload decode failed: {e}")
                 try:
                     block_data = brotli.decompress(comp_data)
                 except Exception:
