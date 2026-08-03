@@ -45,12 +45,15 @@ static void print_usage() {
     std::cerr << "Middleout-Lattice Compression Engine v1.0\n"
               << "Patent-Pending High-Speed AI Model Compressor\n\n"
               << "Usage:\n"
-              << "  lattice_cli compress <input> <output> [--virtually-lossless] [--solid]\n"
+              << "  lattice_cli compress <input> <output> [--virtually-lossless [level]] [--solid]\n"
               << "  lattice_cli decompress <archive> <dest_dir>\n"
               << "  lattice_cli info <archive>\n\n"
               << "Options:\n"
-              << "  --virtually-lossless  Zero lowest mantissa bytes (Patent Claim 4)\n"
-              << "  --solid               Share dictionary across files\n"
+              << "  --virtually-lossless, --vl [level]  Zero lowest mantissa bytes (Patent Claim 4)\n"
+              << "                                      level 1 (default): mask 1 byte (MSE ~1e-14)\n"
+              << "                                      level 2: mask 2 bytes (MSE ~1e-9)\n"
+              << "                                      level 3: mask 3 bytes (MSE ~1e-4)\n"
+              << "  --solid                             Share dictionary across files\n"
               << std::endl;
 }
 
@@ -70,16 +73,22 @@ int main(int argc, char* argv[]) {
 
         const char* input_path  = argv[2];
         const char* output_path = argv[3];
-        bool vl   = false;
+        int vl   = 0;
         bool solid = false;
         bool fast = false;
         bool best = false;
 
         for (int i = 4; i < argc; i++) {
-            if (std::strcmp(argv[i], "--virtually-lossless") == 0) vl = true;
-            if (std::strcmp(argv[i], "--solid") == 0) solid = true;
-            if (std::strcmp(argv[i], "--fast") == 0) fast = true;
-            if (std::strcmp(argv[i], "--best") == 0) best = true;
+            if (std::strcmp(argv[i], "--virtually-lossless") == 0 || std::strcmp(argv[i], "--vl") == 0) {
+                vl = 1;
+                if (i + 1 < argc && argv[i+1][0] != '-') {
+                    vl = std::atoi(argv[i+1]);
+                    i++;
+                }
+            }
+            else if (std::strcmp(argv[i], "--solid") == 0) solid = true;
+            else if (std::strcmp(argv[i], "--fast") == 0) fast = true;
+            else if (std::strcmp(argv[i], "--best") == 0) best = true;
         }
 
         print_json_status("loading_engine");

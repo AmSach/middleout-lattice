@@ -6,3 +6,7 @@ onnx>=1.14.0
 onnxruntime>=1.16.0
 onnxoptimizer>=0.3.0
 constriction>=0.2.0
+numpy
+zstandard
+brotli
+pymupdf
