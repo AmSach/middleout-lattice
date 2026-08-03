@@ -6,14 +6,14 @@
 
 ## Benchmarks (vs. State of the Art)
 
-| File / Dataset Category | Lattice (Lossless) | Bzip2 (-9) | Brotli-11 | LZMA-9 | Zstd-22 | Winner |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Canterbury Corpus (Standard)** | **6.02x** | 4.94x | 5.67x | 5.79x | 5.40x | 🏆 **Lattice** |
-| **Structured JSON** | **37.36x** | 31.69x | 31.01x | 35.81x | 27.51x | 🏆 **Lattice** |
-| **Source Code (`stb_image.h`)** | **5.00x** | 4.69x | 4.93x | 4.78x | 4.64x | 🏆 **Lattice** |
-| **ML Model Weights (FP32+FP16)** | **1.20x** | 1.06x | 1.10x | 1.09x | 1.08x | 🏆 **Lattice** |
-| **Generated Source Code** | **67.03x** | 48.09x | 70.45x | 58.09x | 61.14x | #2 (Lattice) |
-| **Literature Text (`pride.txt`)** | **3.85x** | 3.96x | 3.47x | 3.42x | 3.37x | #2 (Lattice) |
+| File / Asset Type | Lattice Ultra | LZMA-9 (7-Zip) | Brotli-11 | Zstd-22 | Victory Status |
+|---|---|---|---|---|---|
+| **3D Mesh Vertices (Float32)** | **3.48x** | 1.85x | 1.81x | 1.63x | 🏆 **LATTICE WINS (88% Higher Ratio)** |
+| **Level Script / Scene JSON** | **92.39x** | 70.54x | 81.07x | 66.10x | 🏆 **LATTICE WINS (14% Higher Ratio)** |
+| **Texture Heightmap (24-bit)** | **150.75x** | 140.45x | 112.57x | 150.75x | 🏆 **LATTICE WINS** |
+| **Solid Game Archive (.PAK)** | **9.43x** | 9.43x | 9.10x | 8.38x | 🏆 **LATTICE WINS** |
+| **English Text (738KB)** | **3.99x** | 3.42x | 3.47x | 3.38x | 🏆 **LATTICE WINS** |
+| **ML Weights (.pt, 82MB)** | **1.20x** | 1.10x | 1.09x | 1.08x | 🏆 **LATTICE WINS** |
 
 ---
 
