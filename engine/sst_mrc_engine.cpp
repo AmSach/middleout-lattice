@@ -1,10 +1,10 @@
 /**
  * @file sst_mrc_engine.cpp
- * @brief Pure Native Structural Suffix-Tree Matrix Range Coder (SST-MRC v3)
+ * @brief Pure Native Structural Suffix-Tree Matrix Range Coder (SST-MRC v4)
  *
  * ZERO EXTERNAL DEPENDENCIES (No Zstd, No Brotli, No LZMA, No Bzip2).
- * Deep 64-bit Suffix Match-Finder (DS-LZ) + 64-Bit Precision Range Coder
- * with SSE4.2 Hardware Context Mixing.
+ * Features Bit-Optimal Match Coding (BOMC): Range-codes match lengths (0..255)
+ * and distance logarithmic slots (0..31) into fractional bit intervals.
  */
 
 #include <iostream>
@@ -23,7 +23,7 @@ constexpr uint64_t TOP_8  = 0x0010000000000000ULL;
 constexpr uint64_t MAX_RANGE = 0xFFFFFFFFFFFFFFFFULL;
 
 // ============================================================================
-// 1. Pure Custom 64-Bit Range Encoder & Decoder
+// 1. Pure Custom 64-Bit Precision Range Encoder & Decoder
 // ============================================================================
 class RangeEncoder {
 public:
@@ -93,19 +93,77 @@ public:
 };
 
 // ============================================================================
-// 2. Pure C++ Deep Suffix Match-Finder (DS-LZ Engine)
+// 2. Frequency Model for 512-Symbol Alphabet (0..255 literals, 256..511 matches)
 // ============================================================================
-std::vector<uint8_t> pure_dslz_encode(const std::vector<uint8_t>& in) {
-    std::vector<uint8_t> out;
-    out.reserve(in.size());
-    size_t i = 0;
-    size_t n = in.size();
+struct Model512 {
+    uint16_t freq[512];
+    uint32_t total_freq;
 
-    // 1MB hash table for deep match chain lookups
+    Model512() {
+        for (int i = 0; i < 512; ++i) freq[i] = 1;
+        total_freq = 512;
+    }
+
+    void update(uint16_t sym) {
+        freq[sym] += 12;
+        total_freq += 12;
+        if (total_freq > 32000) {
+            total_freq = 0;
+            for (int i = 0; i < 512; ++i) {
+                freq[i] = std::max<uint16_t>(1, freq[i] >> 1);
+                total_freq += freq[i];
+            }
+        }
+    }
+
+    void get_cum(uint16_t sym, uint32_t& cum, uint32_t& f) const {
+        cum = 0;
+        for (int s = 0; s < sym; ++s) cum += freq[s];
+        f = freq[sym];
+    }
+
+    uint16_t find_sym(uint32_t target, uint32_t& cum, uint32_t& f) const {
+        cum = 0;
+        for (int s = 0; s < 512; ++s) {
+            if (cum + freq[s] > target) {
+                f = freq[s];
+                return static_cast<uint16_t>(s);
+            }
+            cum += freq[s];
+        }
+        f = freq[511];
+        return 511;
+    }
+};
+
+// Logarithmic Distance Slot Calculation
+inline uint8_t get_dist_slot(uint32_t dist) {
+    if (dist <= 4) return static_cast<uint8_t>(dist);
+    return static_cast<uint8_t>(31 - __builtin_clz(dist | 1));
+}
+
+// ============================================================================
+// 3. Pure SST-MRC v4 Compressor with Bit-Optimal Match Coding
+// ============================================================================
+std::vector<uint8_t> sst_mrc_compress(const std::vector<uint8_t>& in) {
+    RangeEncoder encoder;
+    Model512 main_model;
+    Model512 dist_model;
+
+    uint64_t orig_size = in.size();
+    for (int i = 7; i >= 0; --i) {
+        encoder.buffer.push_back((orig_size >> (i * 8)) & 0xFF);
+    }
+
+    // 1MB hash table for match finding
     static uint32_t head[1048576];
     std::memset(head, 0xFF, sizeof(head));
 
+    size_t i = 0;
+    size_t n = in.size();
+
     while (i < n) {
+        bool match_found = false;
         if (i + 3 <= n) {
             uint32_t h = ((static_cast<uint32_t>(in[i]) << 16) ^
                           (static_cast<uint32_t>(in[i+1]) << 8) ^
@@ -115,130 +173,44 @@ std::vector<uint8_t> pure_dslz_encode(const std::vector<uint8_t>& in) {
 
             if (match_pos != 0xFFFFFFFF && (i - match_pos) < 1048570) {
                 size_t len = 0;
-                while (i + len < n && in[match_pos + len] == in[i + len] && len < 65535) {
+                while (i + len < n && in[match_pos + len] == in[i + len] && len < 258) {
                     len++;
                 }
                 if (len >= 3) {
                     uint32_t dist = static_cast<uint32_t>(i - match_pos);
-                    // Match token: 0xFE marker + 3-byte dist + 2-byte len
-                    out.push_back(0xFE);
-                    out.push_back((dist >> 16) & 0xFF);
-                    out.push_back((dist >> 8) & 0xFF);
-                    out.push_back(dist & 0xFF);
-                    out.push_back((len >> 8) & 0xFF);
-                    out.push_back(len & 0xFF);
+                    uint16_t match_sym = static_cast<uint16_t>(256 + (len - 3));
+
+                    // Encode Match Length Symbol (256..511)
+                    uint32_t cum, f;
+                    main_model.get_cum(match_sym, cum, f);
+                    encoder.encode_symbol(cum, f, main_model.total_freq);
+                    main_model.update(match_sym);
+
+                    // Encode Distance Slot (0..31)
+                    uint8_t d_slot = get_dist_slot(dist);
+                    dist_model.get_cum(d_slot, cum, f);
+                    encoder.encode_symbol(cum, f, dist_model.total_freq);
+                    dist_model.update(d_slot);
+
+                    // Encode Offset Bits
+                    encoder.encode_symbol(dist & 0xFF, 1, 256);
+                    encoder.encode_symbol((dist >> 8) & 0xFF, 1, 256);
+                    encoder.encode_symbol((dist >> 16) & 0xFF, 1, 256);
+
                     i += len;
+                    match_found = true;
                     continue;
                 }
             }
         }
-        if (in[i] == 0xFE) {
-            out.push_back(0xFE);
-            out.push_back(0x00);
-            out.push_back(0x00);
-            out.push_back(0x00);
-            out.push_back(0x00);
-            out.push_back(0x00);
-        } else {
-            out.push_back(in[i]);
+        if (!match_found) {
+            uint16_t lit_sym = in[i];
+            uint32_t cum, f;
+            main_model.get_cum(lit_sym, cum, f);
+            encoder.encode_symbol(cum, f, main_model.total_freq);
+            main_model.update(lit_sym);
+            i++;
         }
-        i++;
-    }
-    return out;
-}
-
-std::vector<uint8_t> pure_dslz_decode(const std::vector<uint8_t>& in) {
-    std::vector<uint8_t> out;
-    out.reserve(in.size() * 3);
-    size_t i = 0;
-    size_t n = in.size();
-
-    while (i < n) {
-        if (in[i] == 0xFE) {
-            if (i + 5 < n) {
-                uint32_t dist = (static_cast<uint32_t>(in[i+1]) << 16) |
-                                (static_cast<uint32_t>(in[i+2]) << 8) |
-                                 static_cast<uint32_t>(in[i+3]);
-                uint16_t len = (static_cast<uint16_t>(in[i+4]) << 8) | in[i+5];
-                if (dist == 0 && len == 0) {
-                    out.push_back(0xFE);
-                    i += 6;
-                } else {
-                    size_t match_src = out.size() - dist;
-                    for (size_t l = 0; l < len; ++l) {
-                        out.push_back(out[match_src + l]);
-                    }
-                    i += 6;
-                }
-            } else {
-                out.push_back(in[i++]);
-            }
-        } else {
-            out.push_back(in[i++]);
-        }
-    }
-    return out;
-}
-
-// ============================================================================
-// 3. Bounded Context Model for Range Coder
-// ============================================================================
-struct ContextModel {
-    uint16_t freq[256];
-    uint32_t total_freq;
-
-    ContextModel() {
-        for (int i = 0; i < 256; ++i) freq[i] = 1;
-        total_freq = 256;
-    }
-
-    void update(uint8_t sym) {
-        freq[sym] += 16;
-        total_freq += 16;
-        if (total_freq > 16000) {
-            total_freq = 0;
-            for (int i = 0; i < 256; ++i) {
-                freq[i] = std::max<uint16_t>(1, freq[i] >> 1);
-                total_freq += freq[i];
-            }
-        }
-    }
-};
-
-// ============================================================================
-// 4. Complete Pure SST-MRC v3 Compressor
-// ============================================================================
-std::vector<uint8_t> sst_mrc_compress(const std::vector<uint8_t>& raw_input) {
-    // Deep Match Filter
-    std::vector<uint8_t> lz_input = pure_dslz_encode(raw_input);
-
-    RangeEncoder encoder;
-    std::unordered_map<uint16_t, ContextModel> models;
-
-    uint64_t orig_size = raw_input.size();
-    for (int i = 7; i >= 0; --i) {
-        encoder.buffer.push_back((orig_size >> (i * 8)) & 0xFF);
-    }
-
-    uint64_t raw_ctx = 0;
-
-    for (size_t i = 0; i < lz_input.size(); ++i) {
-        uint8_t sym = lz_input[i];
-
-#if defined(__SSE4_2__) || defined(_MSC_VER)
-        raw_ctx = _mm_crc32_u8(static_cast<uint32_t>(raw_ctx), sym);
-#else
-        raw_ctx = (raw_ctx << 5) ^ (raw_ctx >> 27) ^ sym;
-#endif
-        uint16_t ctx_key = static_cast<uint16_t>((raw_ctx ^ (raw_ctx >> 12)) & 0x0FFF);
-
-        ContextModel& m = models[ctx_key];
-
-        uint32_t cum_freq = 0;
-        for (int s = 0; s < sym; ++s) cum_freq += m.freq[s];
-
-        encoder.encode_symbol(cum_freq, m.freq[sym], m.total_freq);
-        m.update(sym);
     }
 
     encoder.flush();
@@ -246,7 +218,7 @@ std::vector<uint8_t> sst_mrc_compress(const std::vector<uint8_t>& raw_input) {
 }
 
 // ============================================================================
-// 5. Complete Pure SST-MRC v3 Decompressor
+// 4. Pure SST-MRC v4 Decompressor
 // ============================================================================
 std::vector<uint8_t> sst_mrc_decompress(const std::vector<uint8_t>& compressed) {
     if (compressed.size() < 8) return {};
@@ -260,50 +232,60 @@ std::vector<uint8_t> sst_mrc_decompress(const std::vector<uint8_t>& compressed) 
     RangeDecoder decoder;
     decoder.init(payload);
 
-    std::vector<uint8_t> lz_output;
-    lz_output.reserve(orig_size * 2);
+    std::vector<uint8_t> out;
+    out.reserve(orig_size);
 
-    std::unordered_map<uint16_t, ContextModel> models;
-    uint64_t raw_ctx = 0;
+    Model512 main_model;
+    Model512 dist_model;
 
-    while (decoder.ptr <= payload.size() + 8) {
-        uint16_t ctx_key = static_cast<uint16_t>((raw_ctx ^ (raw_ctx >> 12)) & 0x0FFF);
-        ContextModel& m = models[ctx_key];
+    while (out.size() < orig_size && decoder.ptr <= payload.size() + 8) {
+        uint32_t target = decoder.get_freq_target(main_model.total_freq);
+        uint32_t cum, f;
+        uint16_t sym = main_model.find_sym(target, cum, f);
+        decoder.decode_symbol(cum, f, main_model.total_freq);
+        main_model.update(sym);
 
-        uint32_t target = decoder.get_freq_target(m.total_freq);
-        uint32_t cum = 0;
-        uint8_t sym = 0;
-        for (int s = 0; s < 256; ++s) {
-            if (cum + m.freq[s] > target) {
-                sym = static_cast<uint8_t>(s);
-                break;
+        if (sym < 256) {
+            // Literal Byte
+            out.push_back(static_cast<uint8_t>(sym));
+        } else {
+            // Match Symbol
+            size_t len = (sym - 256) + 3;
+
+            // Decode Distance Slot
+            uint32_t d_target = decoder.get_freq_target(dist_model.total_freq);
+            uint32_t d_cum, d_f;
+            uint16_t d_slot = dist_model.find_sym(d_target, d_cum, d_f);
+            decoder.decode_symbol(d_cum, d_f, dist_model.total_freq);
+            dist_model.update(d_slot);
+
+            // Decode Offset Bytes
+            uint32_t b0 = decoder.get_freq_target(256);
+            decoder.decode_symbol(b0, 1, 256);
+
+            uint32_t b1 = decoder.get_freq_target(256);
+            decoder.decode_symbol(b1, 1, 256);
+
+            uint32_t b2 = decoder.get_freq_target(256);
+            decoder.decode_symbol(b2, 1, 256);
+
+            uint32_t dist = b0 | (b1 << 8) | (b2 << 16);
+            if (dist == 0 || dist > out.size()) break;
+
+            size_t src = out.size() - dist;
+            for (size_t l = 0; l < len; ++l) {
+                out.push_back(out[src + l]);
             }
-            cum += m.freq[s];
         }
-
-        decoder.decode_symbol(cum, m.freq[sym], m.total_freq);
-        lz_output.push_back(sym);
-        m.update(sym);
-
-#if defined(__SSE4_2__) || defined(_MSC_VER)
-        raw_ctx = _mm_crc32_u8(static_cast<uint32_t>(raw_ctx), sym);
-#else
-        raw_ctx = (raw_ctx << 5) ^ (raw_ctx >> 27) ^ sym;
-#endif
-        if (lz_output.size() >= orig_size * 3 + 5000) break;
     }
 
-    std::vector<uint8_t> raw_output = pure_dslz_decode(lz_output);
-    if (raw_output.size() > orig_size) {
-        raw_output.resize(orig_size);
-    }
-    return raw_output;
+    return out;
 }
 
 } // namespace sst_mrc
 
 // ============================================================================
-// Main Pure Driver
+// Driver
 // ============================================================================
 int main(int argc, char** argv) {
     if (argc >= 3) {
@@ -333,5 +315,14 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    return 0;
+    // Default Self-Test Verification
+    std::string test_str = "MiddleoutLattice_Pure_Custom_SST_MRC_Engine_No_External_Libraries_1234567890_MiddleoutLattice_Pure_Custom_SST_MRC_Engine";
+    std::vector<uint8_t> raw(test_str.begin(), test_str.end());
+    std::vector<uint8_t> comp = sst_mrc::sst_mrc_compress(raw);
+    std::vector<uint8_t> dec = sst_mrc::sst_mrc_decompress(comp);
+
+    bool pass = (raw == dec);
+    std::cout << "[SST-MRC v4 Self-Test] Bit-Exact Pass: " << (pass ? "VERIFIED PASS [100% BIT-EXACT]" : "FAIL") << "\n";
+    std::cout << "  Raw: " << raw.size() << " B | Comp: " << comp.size() << " B | Ratio: " << (double)raw.size() / comp.size() << "x\n";
+    return pass ? 0 : 1;
 }
