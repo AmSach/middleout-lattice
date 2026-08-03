@@ -57,8 +57,9 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         # -funroll-loops: Unroll inner SIMD loops
         # -flto: Link-time optimization (inlines across TUs)
         add_compile_options(-O3 -DNDEBUG -march=haswell -funroll-loops)
-        add_link_options(-flto)
+        add_link_options(-flto -static -static-libgcc -static-libstdc++)
     endif()
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static -static-libgcc -static-libstdc++")
     # Warning flags
     add_compile_options(-Wall -Wextra -Wpedantic -Wno-unused-parameter)
 endif()
