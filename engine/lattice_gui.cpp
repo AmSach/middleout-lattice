@@ -63,6 +63,9 @@ enum {
     ID_TIMER_ANIM       = 219,
     ID_LBL_STATUS       = 220,
     ID_LBL_DROP         = 221,
+    ID_RADIO_ENG_FULL   = 222,
+    ID_RADIO_ENG_PURE   = 223,
+    ID_RADIO_ENG_LEGACY = 224,
 };
 
 // ─── Color Palette ────────────────────────────────────────────────────────────
@@ -85,6 +88,7 @@ HWND hEditInput    = NULL, hEditOutput = NULL;
 HWND hBtnBrowseIn  = NULL, hBtnBrowseOut = NULL;
 HWND hChkSolid     = NULL, hChkLossless = NULL;
 HWND hRadioFast    = NULL, hRadioBalanced = NULL, hRadioBest = NULL;
+HWND hRadioEngFull = NULL, hRadioEngPure = NULL, hRadioEngLegacy = NULL;
 HWND hProgress     = NULL;
 HWND hEditLog      = NULL;
 HWND hBtnStart     = NULL, hBtnCancel = NULL;
@@ -156,6 +160,44 @@ static void SetStat(HWND h, const wchar_t* label, const std::wstring& val) {
     InvalidateRect(h, NULL, TRUE);
 }
 
+static std::wstring GetDefaultExt() {
+    if (SendMessageW(hRadioEngPure, BM_GETCHECK, 0, 0) == BST_CHECKED) return L".lmrc";
+    if (SendMessageW(hRadioEngLegacy, BM_GETCHECK, 0, 0) == BST_CHECKED) return L".mscprc";
+    return L".lattice";
+}
+
+static bool EndsWithNoCase(const std::wstring& s, const std::wstring& suf) {
+    if (s.size() < suf.size()) return false;
+    return _wcsicmp(s.c_str() + s.size() - suf.size(), suf.c_str()) == 0;
+}
+
+static void SyncEngineUiState() {
+    bool isCompress = SendMessageW(hRadioCompress, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    bool isFull     = SendMessageW(hRadioEngFull, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    bool isLegacy   = SendMessageW(hRadioEngLegacy, BM_GETCHECK, 0, 0) == BST_CHECKED;
+
+    EnableWindow(hChkSolid,      isCompress && isFull);
+    EnableWindow(hChkLossless,   isCompress && isFull);
+    EnableWindow(hRadioFast,     isCompress && !isLegacy);
+    EnableWindow(hRadioBalanced, isCompress && !isLegacy);
+    EnableWindow(hRadioBest,     isCompress && !isLegacy);
+
+    if (isCompress) {
+        std::wstring out = GetWndText(hEditOutput);
+        if (!out.empty()) {
+            const wchar_t* known[] = { L".lattice", L".lmrc", L".mscprc" };
+            for (const wchar_t* k : known) {
+                std::wstring ks(k);
+                if (EndsWithNoCase(out, ks)) {
+                    out = out.substr(0, out.size() - ks.size()) + GetDefaultExt();
+                    SetWindowTextW(hEditOutput, out.c_str());
+                    break;
+                }
+            }
+        }
+    }
+}
+
 // ─── Dialogs ──────────────────────────────────────────────────────────────────
 static std::wstring BrowseDialog(bool folderMode, bool saveMode) {
     std::wstring result;
@@ -168,15 +210,26 @@ static std::wstring BrowseDialog(bool folderMode, bool saveMode) {
         if (folderMode) pfd->SetOptions(opts | FOS_PICKFOLDERS);
         if (!folderMode && !saveMode) {
             COMDLG_FILTERSPEC ft[] = {
-                { L"Lattice Archives (*.lattice)", L"*.lattice" },
-                { L"All Files (*.*)",              L"*.*"       }
+                { L"Lattice Archives (*.lattice;*.lmrc;*.mscprc)", L"*.lattice;*.lmrc;*.mscprc" },
+                { L"All Files (*.*)",                               L"*.*"                       }
             };
             pfd->SetFileTypes(2, ft);
         }
         if (saveMode) {
-            COMDLG_FILTERSPEC sf[] = {{ L"Lattice Archive (*.lattice)", L"*.lattice" }};
-            pfd->SetFileTypes(1, sf);
-            pfd->SetDefaultExtension(L"lattice");
+            std::wstring ext = GetDefaultExt();
+            if (ext == L".lmrc") {
+                COMDLG_FILTERSPEC sf[] = {{ L"Pure Custom LMRC (*.lmrc)", L"*.lmrc" }};
+                pfd->SetFileTypes(1, sf);
+                pfd->SetDefaultExtension(L"lmrc");
+            } else if (ext == L".mscprc") {
+                COMDLG_FILTERSPEC sf[] = {{ L"Legacy MS-CPRC (*.mscprc)", L"*.mscprc" }};
+                pfd->SetFileTypes(1, sf);
+                pfd->SetDefaultExtension(L"mscprc");
+            } else {
+                COMDLG_FILTERSPEC sf[] = {{ L"Lattice Archive (*.lattice)", L"*.lattice" }};
+                pfd->SetFileTypes(1, sf);
+                pfd->SetDefaultExtension(L"lattice");
+            }
         }
         if (SUCCEEDED(pfd->Show(hMainWnd))) {
             IShellItem* psi = NULL;
@@ -209,7 +262,7 @@ static void HandleDrop(HDROP hDrop) {
         }
         // Only auto-fill if compress mode
         if (SendMessageW(hRadioCompress, BM_GETCHECK, 0, 0) == BST_CHECKED) {
-            out += L".lattice";
+            out += GetDefaultExt();
             SetWindowTextW(hEditOutput, out.c_str());
         }
         // Set window title to show dragged item
@@ -316,30 +369,58 @@ static void StartEngine() {
     bool isVL       = SendMessageW(hChkLossless,   BM_GETCHECK, 0, 0) == BST_CHECKED;
     bool isFast     = SendMessageW(hRadioFast,     BM_GETCHECK, 0, 0) == BST_CHECKED;
     bool isBest     = SendMessageW(hRadioBest,     BM_GETCHECK, 0, 0) == BST_CHECKED;
+    bool isPure     = SendMessageW(hRadioEngPure,  BM_GETCHECK, 0, 0) == BST_CHECKED;
+    bool isLegacy   = SendMessageW(hRadioEngLegacy,BM_GETCHECK, 0, 0) == BST_CHECKED;
 
-    // Locate lattice_cli.exe
+    // Auto-route .lmrc / .mscprc streams to sst_mrc_engine on decompression
+    bool useSstMrc = isPure || isLegacy || (!isCompress && (EndsWithNoCase(inp, L".lmrc") || EndsWithNoCase(inp, L".mscprc")));
+    if (useSstMrc && (GetFileAttributesW(inp.c_str()) & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        MessageBoxW(hMainWnd, L"Pure Custom (WaveRC-2/LM6) and Legacy (MS-CPRC) operate on single files.\nSwitch Engine to 'Lattice Full' to compress folders.", L"Single File Mode", MB_ICONINFORMATION);
+        return;
+    }
+
+    // Locate executable directory
     wchar_t exeBuf[MAX_PATH];
     GetModuleFileNameW(NULL, exeBuf, MAX_PATH);
     std::wstring dir = exeBuf;
     size_t sl = dir.find_last_of(L"\\/");
     dir = (sl != std::wstring::npos) ? dir.substr(0, sl + 1) : L".\\";
 
-    std::wstring cliPath = dir + L"lattice_cli.exe";
-    if (GetFileAttributesW(cliPath.c_str()) == INVALID_FILE_ATTRIBUTES)
-        cliPath = dir + L"..\\lattice_cli.exe";
-    if (GetFileAttributesW(cliPath.c_str()) == INVALID_FILE_ATTRIBUTES)
-        cliPath = L"lattice_cli.exe";
+    auto findTool = [&](const wchar_t* name, const wchar_t* sub) -> std::wstring {
+        std::wstring p = dir + name;
+        if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) return p;
+        p = dir + sub;
+        if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) return p;
+        p = dir + L"..\\" + name;
+        if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) return p;
+        return name;
+    };
 
+    std::wstring cliPath;
     std::wstringstream cmd;
-    cmd << L"\"" << cliPath << L"\" ";
-    if (isCompress) {
-        cmd << L"compress \"" << inp << L"\" \"" << out << L"\"";
-        if (isSolid)  cmd << L" --solid";
-        if (isVL)     cmd << L" --virtually-lossless";
-        if (isFast)   cmd << L" --fast";
-        if (isBest)   cmd << L" --best";
+    if (useSstMrc) {
+        cliPath = findTool(L"sst_mrc_engine.exe", L"engine\\sst_mrc_engine.exe");
+        cmd << L"\"" << cliPath << L"\" ";
+        if (isCompress) {
+            cmd << (isLegacy ? L"compress-legacy " : L"compress ");
+            cmd << L"\"" << inp << L"\" \"" << out << L"\"";
+            if (!isLegacy && isBest) cmd << L" --best";
+            cmd << L" --json";
+        } else {
+            cmd << L"decompress \"" << inp << L"\" \"" << out << L"\" --json";
+        }
     } else {
-        cmd << L"decompress \"" << inp << L"\" \"" << out << L"\"";
+        cliPath = findTool(L"lattice_cli.exe", L"engine\\build\\lattice_cli.exe");
+        cmd << L"\"" << cliPath << L"\" ";
+        if (isCompress) {
+            cmd << L"compress \"" << inp << L"\" \"" << out << L"\"";
+            if (isSolid)  cmd << L" --solid";
+            if (isVL)     cmd << L" --virtually-lossless";
+            if (isFast)   cmd << L" --fast";
+            if (isBest)   cmd << L" --best";
+        } else {
+            cmd << L"decompress \"" << inp << L"\" \"" << out << L"\"";
+        }
     }
     std::wstring cmdLine = cmd.str();
 
@@ -533,58 +614,69 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
             550, 191, 100, 28, hWnd, (HMENU)ID_BTN_BROWSE_OUT, NULL, NULL);
 
+        // ── ENGINE BACKEND ROW ─────────────────────────────────────────
+        HWND lblEng = CreateWindowW(L"STATIC", L"Engine:", WS_CHILD | WS_VISIBLE, 20, 232, 58, 22, hWnd, NULL, NULL, NULL);
+        hRadioEngFull = CreateWindowW(L"BUTTON", L"Lattice Full (BWT/Zstd/Brotli)",
+            WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP, 82, 232, 210, 22, hWnd, (HMENU)ID_RADIO_ENG_FULL, NULL, NULL);
+        hRadioEngPure = CreateWindowW(L"BUTTON", L"Pure Custom (WaveRC-2/LM6)",
+            WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON, 300, 232, 188, 22, hWnd, (HMENU)ID_RADIO_ENG_PURE, NULL, NULL);
+        hRadioEngLegacy = CreateWindowW(L"BUTTON", L"Legacy (MS-CPRC)",
+            WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON, 492, 232, 155, 22, hWnd, (HMENU)ID_RADIO_ENG_LEGACY, NULL, NULL);
+        SendMessageW(hRadioEngFull, BM_SETCHECK, BST_CHECKED, 0);
+
         // ── OPTIONS ROW ────────────────────────────────────────────────
         hChkSolid = CreateWindowW(L"BUTTON", L"Solid Block",
-            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 20, 234, 120, 22, hWnd, (HMENU)ID_CHK_SOLID, NULL, NULL);
+            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 20, 264, 115, 22, hWnd, (HMENU)ID_CHK_SOLID, NULL, NULL);
         hChkLossless = CreateWindowW(L"BUTTON", L"Virtually Lossless",
-            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 150, 234, 160, 22, hWnd, (HMENU)ID_CHK_LOSSLESS, NULL, NULL);
+            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 145, 264, 155, 22, hWnd, (HMENU)ID_CHK_LOSSLESS, NULL, NULL);
         SendMessageW(hChkSolid, BM_SETCHECK, BST_CHECKED, 0);
 
         // Speed mode selector
-        HWND lbl3 = CreateWindowW(L"STATIC", L"Speed:", WS_CHILD | WS_VISIBLE, 330, 234, 50, 22, hWnd, NULL, NULL, NULL);
+        HWND lbl3 = CreateWindowW(L"STATIC", L"Speed:", WS_CHILD | WS_VISIBLE, 330, 264, 50, 22, hWnd, NULL, NULL, NULL);
         hRadioFast = CreateWindowW(L"BUTTON", L"Fast",
-            WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP, 385, 234, 58, 22, hWnd, (HMENU)ID_RADIO_FAST, NULL, NULL);
+            WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP, 385, 264, 58, 22, hWnd, (HMENU)ID_RADIO_FAST, NULL, NULL);
         hRadioBalanced = CreateWindowW(L"BUTTON", L"Balanced",
-            WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON, 448, 234, 78, 22, hWnd, (HMENU)ID_RADIO_BALANCED, NULL, NULL);
+            WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON, 448, 264, 78, 22, hWnd, (HMENU)ID_RADIO_BALANCED, NULL, NULL);
         hRadioBest = CreateWindowW(L"BUTTON", L"Best",
-            WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON, 530, 234, 58, 22, hWnd, (HMENU)ID_RADIO_BEST, NULL, NULL);
+            WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON, 530, 264, 58, 22, hWnd, (HMENU)ID_RADIO_BEST, NULL, NULL);
         SendMessageW(hRadioBalanced, BM_SETCHECK, BST_CHECKED, 0);
 
         // ── STAT CARDS ─────────────────────────────────────────────────
         hStatRatio = CreateWindowW(L"STATCARD", L"RATIO\n\u2014",
-            WS_CHILD | WS_VISIBLE, 20, 270, 195, 58, hWnd, (HMENU)ID_STAT_RATIO, NULL, NULL);
+            WS_CHILD | WS_VISIBLE, 20, 304, 195, 58, hWnd, (HMENU)ID_STAT_RATIO, NULL, NULL);
         hStatSpeed = CreateWindowW(L"STATCARD", L"SPEED\n\u2014",
-            WS_CHILD | WS_VISIBLE, 222, 270, 195, 58, hWnd, (HMENU)ID_STAT_SPEED, NULL, NULL);
+            WS_CHILD | WS_VISIBLE, 222, 304, 195, 58, hWnd, (HMENU)ID_STAT_SPEED, NULL, NULL);
         hStatTime  = CreateWindowW(L"STATCARD", L"TIME\n\u2014",
-            WS_CHILD | WS_VISIBLE, 424, 270, 222, 58, hWnd, (HMENU)ID_STAT_TIME, NULL, NULL);
+            WS_CHILD | WS_VISIBLE, 424, 304, 222, 58, hWnd, (HMENU)ID_STAT_TIME, NULL, NULL);
 
         // ── PROGRESS ───────────────────────────────────────────────────
         hProgress = CreateWindowW(PROGRESS_CLASSW, L"",
             WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
-            20, 340, 630, 16, hWnd, (HMENU)ID_PROGRESS, NULL, NULL);
+            20, 374, 630, 16, hWnd, (HMENU)ID_PROGRESS, NULL, NULL);
         SendMessageW(hProgress, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
         SendMessageW(hProgress, PBM_SETBARCOLOR, 0, CLR_ACCENT);
         SendMessageW(hProgress, PBM_SETBKCOLOR,  0, CLR_BORDER);
 
         hLblStatus = CreateWindowW(L"STATIC", L"\u25CB Idle \u2014 drop files or browse to begin",
-            WS_CHILD | WS_VISIBLE, 20, 360, 630, 20, hWnd, (HMENU)ID_LBL_STATUS, NULL, NULL);
+            WS_CHILD | WS_VISIBLE, 20, 394, 630, 20, hWnd, (HMENU)ID_LBL_STATUS, NULL, NULL);
 
         // ── LOG ────────────────────────────────────────────────────────
         hEditLog = CreateWindowW(L"EDIT", L"",
             WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL |
             ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
-            20, 388, 630, 160, hWnd, (HMENU)ID_EDIT_LOG, NULL, NULL);
+            20, 422, 630, 160, hWnd, (HMENU)ID_EDIT_LOG, NULL, NULL);
 
         // ── BUTTONS ────────────────────────────────────────────────────
         hBtnStart = CreateWindowW(L"BUTTON", L"\u25BA  Start",
             WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-            450, 560, 90, 32, hWnd, (HMENU)ID_BTN_START, NULL, NULL);
+            450, 594, 90, 32, hWnd, (HMENU)ID_BTN_START, NULL, NULL);
         hBtnCancel = CreateWindowW(L"BUTTON", L"Exit",
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-            550, 560, 100, 32, hWnd, (HMENU)ID_BTN_CANCEL, NULL, NULL);
+            550, 594, 100, 32, hWnd, (HMENU)ID_BTN_CANCEL, NULL, NULL);
 
         // ── FONTS on all controls ──────────────────────────────────────
-        for (HWND h : { lbl1, lbl2, lbl3,
+        for (HWND h : { lbl1, lbl2, lbl3, lblEng,
+                        hRadioEngFull, hRadioEngPure, hRadioEngLegacy,
                         hChkSolid, hChkLossless,
                         hRadioFast, hRadioBalanced, hRadioBest,
                         hLblStatus }) {
@@ -641,10 +733,10 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
         HPEN sep = CreatePen(PS_SOLID, 1, CLR_BORDER);
         HPEN oldPen = (HPEN)SelectObject(hdc, sep);
         MoveToEx(hdc, 20, 108, NULL); LineTo(hdc, 660, 108);
-        MoveToEx(hdc, 20, 225, NULL); LineTo(hdc, 660, 225);
-        MoveToEx(hdc, 20, 264, NULL); LineTo(hdc, 660, 264);
-        MoveToEx(hdc, 20, 382, NULL); LineTo(hdc, 660, 382);
-        MoveToEx(hdc, 20, 554, NULL); LineTo(hdc, 660, 554);
+        MoveToEx(hdc, 20, 224, NULL); LineTo(hdc, 660, 224);
+        MoveToEx(hdc, 20, 296, NULL); LineTo(hdc, 660, 296);
+        MoveToEx(hdc, 20, 416, NULL); LineTo(hdc, 660, 416);
+        MoveToEx(hdc, 20, 588, NULL); LineTo(hdc, 660, 588);
         SelectObject(hdc, oldPen);
         DeleteObject(sep);
         EndPaint(hWnd, &ps);
@@ -656,6 +748,10 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
         switch (id) {
         case ID_RADIO_COMPRESS:
         case ID_RADIO_DECOMPRESS:
+        case ID_RADIO_ENG_FULL:
+        case ID_RADIO_ENG_PURE:
+        case ID_RADIO_ENG_LEGACY:
+            SyncEngineUiState();
             break;
         case ID_BTN_BROWSE_IN: {
             bool isCompress = SendMessageW(hRadioCompress, BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -673,7 +769,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (isCompress) {
                     std::wstring out = path;
                     while (!out.empty() && (out.back() == L'\\' || out.back() == L'/')) out.pop_back();
-                    out += L".lattice";
+                    out += GetDefaultExt();
                     SetWindowTextW(hEditOutput, out.c_str());
                 } else {
                     std::wstring out = path;
@@ -762,7 +858,7 @@ int APIENTRY WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
     RegisterClassExW(&wc);
 
     // Window size
-    RECT rc = { 0, 0, 680, 608 };
+    RECT rc = { 0, 0, 680, 644 };
     AdjustWindowRect(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
 
     hMainWnd = CreateWindowExW(

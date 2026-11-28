@@ -1,0 +1,21 @@
+MIDDLEOUT-LATTICE PROPRIETARY COMMERCIAL SOFTWARE LICENSE
+Copyright (c) 2024-2026 Middleout-Lattice Project. All rights reserved.
+
+NOTICE TO USER:
+This software and associated documentation files (the "Software") contain valuable trade secrets, confidential information, and patent-pending proprietary technologies owned exclusively by the Middleout-Lattice Project and its licensors.
+
+1. GRANT OF LICENSE
+Subject to the terms and conditions of this Agreement, the Middleout-Lattice Project grants you a limited, non-exclusive, non-transferable license to install, execute, and use the compiled binary releases of the Software for internal, personal, or approved commercial evaluation purposes.
+
+2. RESTRICTIONS
+You shall not, and shall not permit or authorize any third party to:
+(a) Decompile, disassemble, reverse engineer, decrypt, extract, or otherwise attempt to derive the source code, internal mathematical models, reciprocal lookup tables, or underlying algorithms of the Software;
+(b) Modify, adapt, translate, or create derivative works based upon the Software or any part thereof;
+(c) Copy, distribute, sublicense, rent, lease, lend, sell, or commercially host the Software without prior written authorization from the copyright holder;
+(d) Remove, alter, or obscure any proprietary copyright, patent-pending notices, trademark, or confidentiality legends placed upon or contained within the Software.
+
+3. INTELLECTUAL PROPERTY RIGHTS
+All title, ownership rights, intellectual property rights, and patents (issued or pending) in and to the Software (including without limitation any algorithms, range coders, context-mixing structures, SIMD shuffle routines, and documentation) are and shall remain the sole and exclusive property of the Middleout-Lattice Project.
+
+4. DISCLAIMER OF WARRANTY
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

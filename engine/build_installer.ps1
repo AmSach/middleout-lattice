@@ -20,6 +20,7 @@ $files = @(
     "libzstd.dll",
     "lattice.ico",
     "README.md",
+    "LICENSE",
     "BENCHMARKS_LEADERBOARD.md",
     "register_lattice.reg",
     "install_file_type.bat"
