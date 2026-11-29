@@ -110,7 +110,7 @@ namespace {
         else if (elem_size == 4) elem_code = 2;
         else if (elem_size == 3) elem_code = 3;
         
-        return (pad_len & 0x03) | (elem_code << 2) | (0 << 4) | (file_mode << 5);
+        return static_cast<uint8_t>((pad_len & 0x03) | (elem_code << 2) | ((file_mode & 0x0F) << 4));
     }
 
     void unpack_pk(uint8_t pk, int& pad_len, int& elem_size, int& file_mode) {
@@ -121,7 +121,7 @@ namespace {
         else if (elem_code == 2) elem_size = 4;
         else if (elem_code == 3) elem_size = 3;
         
-        file_mode = (pk >> 5) & 0x07;
+        file_mode = (pk >> 4) & 0x0F;
     }
 
     void write_varint_mem(std::vector<uint8_t>& out, uint64_t value) {
@@ -891,16 +891,7 @@ void LatticeEngine::enumerate_files(const std::string& dir_path,
     for (auto it = fs::recursive_directory_iterator(dir_path, fs::directory_options::skip_permission_denied);
          it != fs::recursive_directory_iterator(); ++it) {
         try {
-            if (it->is_directory()) {
-                std::string filename = it->path().filename().string();
-                if (filename == ".git" || filename == "node_modules" || filename == ".venv" || 
-                    filename == "venv" || filename == ".vs" || filename == "build" || filename == "dist" || 
-                    filename == "local_dataset" || filename == "__pycache__") {
-                    std::cout << "[Scanner] Skipping ignored directory: " << it->path().string() << std::endl;
-                    it.disable_recursion_pending();
-                    continue;
-                }
-            } else if (it->is_regular_file()) {
+            if (it->is_regular_file()) {
                 std::string abs = it->path().string();
                 std::string rel = fs::relative(it->path(), dir_path).string();
                 files.emplace_back(abs, rel);
@@ -1893,52 +1884,26 @@ std::pair<std::vector<uint8_t>, int> LatticeEngine::mask_and_shuffle(const std::
     }
 }
 
-// Thread-local wrappers to clean up Zstd contexts on thread exit, avoiding std::bad_alloc
-struct ThreadCCtxWrapper {
-    ZSTD_CCtx* ctx;
-    ThreadCCtxWrapper() {
-        ctx = ZSTD_createCCtx();
-    }
-    ~ThreadCCtxWrapper() {
-        if (ctx) ZSTD_freeCCtx(ctx);
-    }
-};
-
-struct ThreadDCtxWrapper {
-    ZSTD_DCtx* ctx;
-    ThreadDCtxWrapper() {
-        ctx = ZSTD_createDCtx();
-    }
-    ~ThreadDCtxWrapper() {
-        if (ctx) ZSTD_freeDCtx(ctx);
-    }
-};
-
-static ZSTD_CCtx* get_thread_cctx() {
-    thread_local ThreadCCtxWrapper wrapper;
-    return wrapper.ctx;
-}
-
-static ZSTD_DCtx* get_thread_dctx() {
-    thread_local ThreadDCtxWrapper wrapper;
-    return wrapper.ctx;
-}
-
-bool LatticeEngine::compress_zstd(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, int level, const std::vector<uint8_t>& dict) {
-    ZSTD_CCtx* cctx = get_thread_cctx();
+bool LatticeEngine::compress_zstd(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, int level, const std::vector<uint8_t>& dict, void* custom_cctx) {
+    bool own_ctx = (custom_cctx == nullptr);
+    ZSTD_CCtx* cctx = own_ctx ? ZSTD_createCCtx() : reinterpret_cast<ZSTD_CCtx*>(custom_cctx);
     if (!cctx) return false;
 
     // Reset context state (reuse without reallocation)
     ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only);
     ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, level);
 
-    // Enable multi-threaded Zstd for large inputs (>4MB) — uses all CPU cores
-    static const unsigned hw_threads = std::max(1u, std::thread::hardware_concurrency());
-    if (input.size() > 4 * 1024 * 1024 && hw_threads > 1) {
-        ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, (int)hw_threads);
-        ZSTD_CCtx_setParameter(cctx, ZSTD_c_jobSize, 4 * 1024 * 1024);
+    // Multi-threaded Zstd is ONLY used if own_ctx is true (single-file mode), never inside parallel file workers
+    if (own_ctx) {
+        static const unsigned hw_threads = std::max(1u, std::thread::hardware_concurrency());
+        if (input.size() > 4 * 1024 * 1024 && hw_threads > 1) {
+            ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, (int)hw_threads);
+            ZSTD_CCtx_setParameter(cctx, ZSTD_c_jobSize, 4 * 1024 * 1024);
+        } else {
+            ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, 0);
+        }
     } else {
-        ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, 0); // single-thread for small files
+        ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, 0);
     }
 
     size_t max_size = ZSTD_compressBound(input.size());
@@ -1954,7 +1919,12 @@ bool LatticeEngine::compress_zstd(const std::vector<uint8_t>& input, std::vector
                                       input.data(), input.size(), level);
     }
 
+    if (own_ctx) {
+        ZSTD_freeCCtx(cctx);
+    }
+
     if (ZSTD_isError(comp_size)) {
+        output.clear();
         return false;
     }
 
@@ -1962,8 +1932,9 @@ bool LatticeEngine::compress_zstd(const std::vector<uint8_t>& input, std::vector
     return true;
 }
 
-bool LatticeEngine::decompress_zstd(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, size_t original_size, const std::vector<uint8_t>& dict) {
-    ZSTD_DCtx* dctx = get_thread_dctx();
+bool LatticeEngine::decompress_zstd(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, size_t original_size, const std::vector<uint8_t>& dict, void* custom_dctx) {
+    bool own_ctx = (custom_dctx == nullptr);
+    ZSTD_DCtx* dctx = own_ctx ? ZSTD_createDCtx() : reinterpret_cast<ZSTD_DCtx*>(custom_dctx);
     if (!dctx) return false;
 
     ZSTD_DCtx_reset(dctx, ZSTD_reset_session_only);
@@ -1980,21 +1951,26 @@ bool LatticeEngine::decompress_zstd(const std::vector<uint8_t>& input, std::vect
                                            input.data(), input.size());
     }
 
-    if (ZSTD_isError(decomp_size)) {
+    if (own_ctx) {
+        ZSTD_freeDCtx(dctx);
+    }
+
+    if (ZSTD_isError(decomp_size) || decomp_size != original_size) {
+        output.clear();
         return false;
     }
 
-    output.resize(decomp_size);
     return true;
 }
 
-bool LatticeEngine::decompress_zstd_unknown_size(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, const std::vector<uint8_t>& dict) {
+bool LatticeEngine::decompress_zstd_unknown_size(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, const std::vector<uint8_t>& dict, void* custom_dctx) {
     unsigned long long decomp_size_est = ZSTD_getFrameContentSize(input.data(), input.size());
     if (decomp_size_est != ZSTD_CONTENTSIZE_ERROR && decomp_size_est != ZSTD_CONTENTSIZE_UNKNOWN) {
-        return decompress_zstd(input, output, static_cast<size_t>(decomp_size_est), dict);
+        return decompress_zstd(input, output, static_cast<size_t>(decomp_size_est), dict, custom_dctx);
     }
 
-    ZSTD_DCtx* dctx = get_thread_dctx();
+    bool own_ctx = (custom_dctx == nullptr);
+    ZSTD_DCtx* dctx = own_ctx ? ZSTD_createDCtx() : reinterpret_cast<ZSTD_DCtx*>(custom_dctx);
     if (!dctx) return false;
     ZSTD_DCtx_reset(dctx, ZSTD_reset_session_only);
 
@@ -2011,6 +1987,8 @@ bool LatticeEngine::decompress_zstd_unknown_size(const std::vector<uint8_t>& inp
 
         if (ZSTD_isError(decomp_size)) {
             if (buffer_size >= 1024 * 1024 * 1024) {
+                if (own_ctx) ZSTD_freeDCtx(dctx);
+                output.clear();
                 return false;
             }
             buffer_size *= 2;
@@ -2018,6 +1996,10 @@ bool LatticeEngine::decompress_zstd_unknown_size(const std::vector<uint8_t>& inp
         } else {
             break;
         }
+    }
+
+    if (own_ctx) {
+        ZSTD_freeDCtx(dctx);
     }
 
     output.resize(decomp_size);
@@ -2418,17 +2400,20 @@ CompressResult LatticeEngine::compress(const char* input_path,
                 std::max(1u, std::thread::hardware_concurrency()),
                 static_cast<unsigned>(files.size())
             );
-            std::vector<std::future<void>> prep_futs;
-            prep_futs.reserve(hw_threads);
-            size_t job_idx = 0;
-            while (job_idx < files.size()) {
-                prep_futs.clear();
-                size_t batch_end = std::min(job_idx + hw_threads, files.size());
-                for (size_t i = job_idx; i < batch_end; ++i) {
-                    prep_futs.push_back(std::async(std::launch::async, prep_one, i));
-                }
-                for (auto& fut : prep_futs) fut.get();
-                job_idx = batch_end;
+            std::atomic<size_t> file_cursor{0};
+            std::vector<std::thread> workers;
+            workers.reserve(hw_threads);
+            for (unsigned t = 0; t < hw_threads; ++t) {
+                workers.emplace_back([&]() {
+                    while (true) {
+                        size_t i = file_cursor.fetch_add(1);
+                        if (i >= files.size()) break;
+                        prep_one(i);
+                    }
+                });
+            }
+            for (auto& w : workers) {
+                w.join();
             }
         } else {
             for (size_t idx = 0; idx < files.size(); ++idx) prep_one(idx);
@@ -2678,7 +2663,7 @@ CompressResult LatticeEngine::compress(const char* input_path,
         std::mutex progress_mutex;
 
         // Lambda: compress a single file (runs in parallel workers)
-        auto compress_one = [&](size_t idx) {
+        auto compress_one = [&](size_t idx, void* worker_cctx) {
             FileResult& fr = results[idx];
             const auto& [abs_path, rel_path] = files[idx];
             fr.rel_path = rel_path;
@@ -2784,7 +2769,7 @@ CompressResult LatticeEngine::compress(const char* input_path,
                 }
 
                 std::vector<uint8_t> comp_zstd_normal;
-                if (!compress_zstd(tokenized, comp_zstd_normal, z_level, static_dict_vector)) {
+                if (!compress_zstd(tokenized, comp_zstd_normal, z_level, static_dict_vector, worker_cctx)) {
                     fr.error = "Failed Zstd tokenized compress: " + rel_path; return;
                 }
 
@@ -2811,7 +2796,7 @@ CompressResult LatticeEngine::compress(const char* input_path,
             } else if (fm == 5) {
                 // Pre-compressed format: try minimal Zstd, but fall back to raw if it inflates
                 std::vector<uint8_t> comp_z;
-                if (compress_zstd(processed_data, comp_z, 1) && comp_z.size() < processed_data.size()) {
+                if (compress_zstd(processed_data, comp_z, 1, {}, worker_cctx) && comp_z.size() < processed_data.size()) {
                     fr.compressed_payload = std::move(comp_z);
                 } else {
                     // Store raw — Zstd inflation means file is already well-compressed
@@ -2832,7 +2817,7 @@ CompressResult LatticeEngine::compress(const char* input_path,
                 }
 
                 std::vector<uint8_t> comp_z;
-                if (!compress_zstd(processed_data, comp_z, tensor_level)) {
+                if (!compress_zstd(processed_data, comp_z, tensor_level, {}, worker_cctx)) {
                     fr.error = "Failed tensor Zstd: " + rel_path; return;
                 }
                 fr.compressed_payload = std::move(comp_z);
@@ -2863,7 +2848,7 @@ CompressResult LatticeEngine::compress(const char* input_path,
                 }
 
                 std::vector<uint8_t> comp_z;
-                if (!compress_zstd(processed_data, comp_z, comp_level, global_dict_data)) {
+                if (!compress_zstd(processed_data, comp_z, comp_level, global_dict_data, worker_cctx)) {
                     fr.error = "Failed Zstd generic: " + rel_path; return;
                 }
                 fr.compressed_payload = std::move(comp_z);
@@ -2883,24 +2868,29 @@ CompressResult LatticeEngine::compress(const char* input_path,
             fr.success = true;
             uint64_t done = atomic_bytes_processed.fetch_add(fr.raw_size) + fr.raw_size;
             if (m_progress_cb) {
-                // Progress callback is thread-safe (atomic read is fine for UI updates)
+                std::lock_guard<std::mutex> lock(progress_mutex);
                 m_progress_cb(done, total_original_size, rel_path);
             }
         };
 
-        // Launch parallel compression using a thread pool via futures
-        // Files are batched in chunks of hw_threads to avoid over-subscription
-        std::vector<std::future<void>> futures;
-        futures.reserve(hw_threads);
-        size_t job_idx = 0;
-        while (job_idx < num_files) {
-            futures.clear();
-            size_t batch_end = std::min(job_idx + hw_threads, num_files);
-            for (size_t i = job_idx; i < batch_end; ++i) {
-                futures.push_back(std::async(std::launch::async, compress_one, i));
-            }
-            for (auto& f : futures) f.get(); // Wait for batch
-            job_idx = batch_end;
+        // Launch parallel compression using persistent worker threads
+        const unsigned actual_workers = std::min<unsigned>(hw_threads, static_cast<unsigned>(num_files));
+        std::atomic<size_t> file_cursor{0};
+        std::vector<std::thread> workers;
+        workers.reserve(actual_workers);
+        for (unsigned t = 0; t < actual_workers; ++t) {
+            workers.emplace_back([&]() {
+                ZSTD_CCtx* worker_cctx = ZSTD_createCCtx();
+                while (true) {
+                    size_t i = file_cursor.fetch_add(1);
+                    if (i >= num_files) break;
+                    compress_one(i, worker_cctx);
+                }
+                if (worker_cctx) ZSTD_freeCCtx(worker_cctx);
+            });
+        }
+        for (auto& w : workers) {
+            w.join();
         }
 
         // Write results to archive in original order (single-threaded, sequential)
@@ -3332,8 +3322,9 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
 
         std::vector<DecompResult> dresults(entries.size());
         std::atomic<uint64_t> atomic_bytes{0};
+        std::mutex decomp_progress_mutex;
 
-        auto decompress_one = [&](size_t idx) {
+        auto decompress_one = [&](size_t idx, void* worker_dctx) {
             DecompResult& dr = dresults[idx];
             const FileEntry& fe = entries[idx];
             dr.rel_path = fe.rel_path;
@@ -3341,7 +3332,7 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
 
             if (fe.file_mode == 3) {
                 std::vector<uint8_t> raw_block;
-                if (decompress_zstd_unknown_size(fe.comp_data, raw_block)) {
+                if (decompress_zstd_unknown_size(fe.comp_data, raw_block, {}, worker_dctx)) {
                     if (raw_block.size() >= 4) {
                         int p_idx = 0;
                         std::memcpy(&p_idx, raw_block.data(), 4);
@@ -3366,26 +3357,41 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
                     dr.error = "Failed Word-Token decompression of file: " + fe.rel_path;
                     return;
                 }
-            } else if (fe.file_mode == 8) {
+            } else if (fe.file_mode == 8 || (!fe.comp_data.empty() && fe.comp_data[0] == 0xAA)) {
                 // Patent Claims 6-10: PPM+Hebbian range-coded decompression.
                 // Strip the 0xAA mode marker byte written during compression.
-                if (fe.comp_data.empty() || fe.comp_data[0] != 0xAA) {
-                    dr.error = "Corrupted PPM block (missing 0xAA marker) for: " + fe.rel_path;
-                    return;
+                bool ppm_ok = false;
+                if (!fe.comp_data.empty() && fe.comp_data[0] == 0xAA) {
+                    std::vector<uint8_t> ppm_payload(fe.comp_data.begin() + 1, fe.comp_data.end());
+                    ppm_ok = decompress_ppm_hebbian(ppm_payload, dr.file_data, fe.orig_size);
                 }
-                std::vector<uint8_t> ppm_payload(fe.comp_data.begin() + 1, fe.comp_data.end());
-                if (!decompress_ppm_hebbian(ppm_payload, dr.file_data, fe.orig_size)) {
-                    dr.error = "Failed PPM+Hebbian decompression for: " + fe.rel_path;
-                    return;
+                if (!ppm_ok) {
+                    if (!decompress_zstd(fe.comp_data, dr.file_data, fe.orig_size, global_dict_data, worker_dctx)) {
+                        if (!decompress_brotli(fe.comp_data, dr.file_data, fe.orig_size)) {
+                            if (fe.comp_data.size() == fe.orig_size) {
+                                dr.file_data = fe.comp_data;
+                            } else {
+                                dr.error = "Failed PPM+Hebbian decompression for: " + fe.rel_path;
+                                return;
+                            }
+                        }
+                    }
                 }
             } else {
-                if (!decompress_zstd(fe.comp_data, dr.file_data, fe.orig_size, global_dict_data)) {
+                if (!decompress_zstd(fe.comp_data, dr.file_data, fe.orig_size, global_dict_data, worker_dctx)) {
                     if (!decompress_brotli(fe.comp_data, dr.file_data, fe.orig_size)) {
-                        if (fe.comp_data.size() == fe.orig_size) {
-                            dr.file_data = fe.comp_data;
-                        } else {
-                            dr.error = "Failed decompression of file: " + fe.rel_path;
-                            return;
+                        bool ppm_ok = false;
+                        if (!fe.comp_data.empty() && fe.comp_data[0] == 0xAA) {
+                            std::vector<uint8_t> ppm_payload(fe.comp_data.begin() + 1, fe.comp_data.end());
+                            ppm_ok = decompress_ppm_hebbian(ppm_payload, dr.file_data, fe.orig_size);
+                        }
+                        if (!ppm_ok) {
+                            if (fe.comp_data.size() == fe.orig_size) {
+                                dr.file_data = fe.comp_data;
+                            } else {
+                                dr.error = "Failed decompression of file: " + fe.rel_path;
+                                return;
+                            }
                         }
                     }
                 }
@@ -3412,22 +3418,29 @@ CompressResult LatticeEngine::decompress(const char* archive_path,
             dr.success = true;
             uint64_t done = atomic_bytes.fetch_add(fe.orig_size) + fe.orig_size;
             if (m_progress_cb) {
+                std::lock_guard<std::mutex> lock(decomp_progress_mutex);
                 m_progress_cb(done, total_orig_size, fe.rel_path);
             }
         };
 
-        // Launch parallel decompression in batches of hw_threads
-        std::vector<std::future<void>> futures;
-        futures.reserve(hw_threads);
-        size_t job_idx = 0;
-        while (job_idx < entries.size()) {
-            futures.clear();
-            size_t batch_end = std::min(job_idx + hw_threads, entries.size());
-            for (size_t i = job_idx; i < batch_end; ++i) {
-                futures.push_back(std::async(std::launch::async, decompress_one, i));
-            }
-            for (auto& f : futures) f.get();
-            job_idx = batch_end;
+        // Launch parallel decompression with persistent worker threads
+        const unsigned actual_workers = std::min<unsigned>(hw_threads, static_cast<unsigned>(entries.size()));
+        std::atomic<size_t> file_cursor{0};
+        std::vector<std::thread> workers;
+        workers.reserve(actual_workers);
+        for (unsigned t = 0; t < actual_workers; ++t) {
+            workers.emplace_back([&]() {
+                ZSTD_DCtx* worker_dctx = ZSTD_createDCtx();
+                while (true) {
+                    size_t i = file_cursor.fetch_add(1);
+                    if (i >= entries.size()) break;
+                    decompress_one(i, worker_dctx);
+                }
+                if (worker_dctx) ZSTD_freeDCtx(worker_dctx);
+            });
+        }
+        for (auto& w : workers) {
+            w.join();
         }
 
         // Sequential file write pass (preserves ordering, creates directories)

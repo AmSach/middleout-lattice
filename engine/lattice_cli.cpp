@@ -12,14 +12,19 @@
 #include <iostream>
 #include <string>
 #include <cstring>
+#include <mutex>
+
+static std::mutex g_cout_mutex;
 
 static void print_json_status(const std::string& status) {
+    std::lock_guard<std::mutex> lock(g_cout_mutex);
     std::cout << "{\"type\":\"status\",\"status\":\"" << status << "\"}" << std::endl;
 }
 
 static void print_json_progress(uint64_t processed, uint64_t total,
                                  const std::string& file) {
     double pct = (total > 0) ? (100.0 * processed / total) : 0.0;
+    std::lock_guard<std::mutex> lock(g_cout_mutex);
     std::cout << "{\"type\":\"progress\",\"bytes_processed\":" << processed
               << ",\"total\":" << total
               << ",\"percent\":" << pct
@@ -27,6 +32,7 @@ static void print_json_progress(uint64_t processed, uint64_t total,
 }
 
 static void print_json_done(const lattice::CompressResult& r) {
+    std::lock_guard<std::mutex> lock(g_cout_mutex);
     std::cout << "{\"type\":\"done\""
               << ",\"original_size\":" << r.total_original
               << ",\"compressed_size\":" << r.total_compressed
@@ -38,6 +44,7 @@ static void print_json_done(const lattice::CompressResult& r) {
 }
 
 static void print_json_error(const std::string& msg) {
+    std::lock_guard<std::mutex> lock(g_cout_mutex);
     std::cout << "{\"type\":\"error\",\"message\":\"" << msg << "\"}" << std::endl;
 }
 

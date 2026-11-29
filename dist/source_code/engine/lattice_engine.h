@@ -792,9 +792,9 @@ private:
     std::vector<uint8_t> unshuffle_bytes(const std::vector<uint8_t>& data, int element_size, int pad_len);
     std::pair<int, int> choose_file_mode(const std::string& full_path, const std::string& rel_path, bool virtually_lossless);
     std::pair<std::vector<uint8_t>, int> mask_and_shuffle(const std::vector<uint8_t>& data, const std::string& ext, int elem_size, bool virtually_lossless);
-    bool compress_zstd(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, int level, const std::vector<uint8_t>& dict = {});
-    bool decompress_zstd(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, size_t original_size, const std::vector<uint8_t>& dict = {});
-    bool decompress_zstd_unknown_size(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, const std::vector<uint8_t>& dict = {});
+    bool compress_zstd(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, int level, const std::vector<uint8_t>& dict = {}, void* custom_cctx = nullptr);
+    bool decompress_zstd(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, size_t original_size, const std::vector<uint8_t>& dict = {}, void* custom_dctx = nullptr);
+    bool decompress_zstd_unknown_size(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, const std::vector<uint8_t>& dict = {}, void* custom_dctx = nullptr);
     bool compress_brotli(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, int quality);
     bool decompress_brotli(const std::vector<uint8_t>& input, std::vector<uint8_t>& output, size_t original_size);
     bool compress_ppm_hebbian(const std::vector<uint8_t>& input, std::vector<uint8_t>& output);
